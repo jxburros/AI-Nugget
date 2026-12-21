@@ -24,6 +24,7 @@ try {
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/);
 
+  assert.equal(res.headers.get('x-accel-buffering'), 'no');
   const body = await res.text();
   const deltas = [...body.matchAll(/^event: delta\ndata: (.*)$/gm)].map((m) => JSON.parse(m[1]).text);
   assert.equal(deltas.join(''), mock.expectedReply, 'streamed text should match the mock reply');
@@ -36,6 +37,11 @@ try {
   });
   assert.equal(rejected.status, 400, 'an unknown connection id must be refused, never used as an endpoint');
 
+  const inherited = await fetch(`${base}/api/chat`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ connectionId: 'constructor', message: 'hi' }),
+  });
+  assert.equal(inherited.status, 400);
   console.log('express integration OK');
 } finally {
   server.close();

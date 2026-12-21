@@ -2,7 +2,7 @@ import { AIError } from '../../errors.js';
 import { estimatedUsage } from '../../tokens.js';
 import { fetchJson, postResponse, sseLines } from '../../transport.js';
 import { applyProviderOptions, asNumber, asRecord, asString, joinUrl, textFromMessages } from '../../util.js';
-import { DEFAULT_TIMEOUT_MS, health, listOpenModels, mcpUnsupported, mediaFromUrl, promptCacheUnsupported, parseArgs, partBase64, partHasBytes, partMime, partUrl, randomId, safeParse, streamAnomaly, streamError, streamTimeout, unsupportedPart } from './base.js';
+import { DEFAULT_TIMEOUT_MS, checkFrame, validateEmbeddings, health, listOpenModels, mcpUnsupported, mediaFromUrl, promptCacheUnsupported, parseArgs, partBase64, partHasBytes, partMime, partUrl, randomId, safeParse, streamAnomaly, streamError, streamTimeout, unsupportedPart } from './base.js';
 export class OpenAIChatAdapter {
     profile;
     provider;
@@ -39,13 +39,15 @@ export class OpenAIChatAdapter {
         let audioData = '';
         let audioTranscript = '';
         let assistantState;
-        const timeout = streamTimeout(conn, req.signal);
         yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
         if (req.mcpServers?.length)
             throw mcpUnsupported(conn.provider, 'Chat Completions');
         if (req.promptCache && !this.profile.quirks?.promptCache)
             yield promptCacheUnsupported(conn.provider);
         let cachedTokens;
+        let reasoningTokens;
+        let returnedModel;
+        const timeout = streamTimeout(conn, req.signal);
         try {
             let res;
             try {
@@ -78,9 +80,15 @@ export class OpenAIChatAdapter {
             const contentType = res.headers.get('content-type') ?? '';
             if (!contentType.includes('text/event-stream')) {
                 // Server ignored stream:true (or is a buffered gateway) — recover the whole body.
-                const rawText = await res.text().catch(() => '');
-                const raw = safeParse(rawText) ?? { text: rawText };
-                const parsed = parseOpenAiResponse(raw);
+                const raw = asRecord(safeParse(await res.text()));
+                checkFrame(raw, conn.provider);
+                if (!raw || (!asRecord(Array.isArray(raw.choices) ? raw.choices[0] : undefined)?.message && typeof raw.text !== 'string')) {
+                    throw new AIError('Missing chat completion', { kind: 'invalid_response', provider: conn.provider });
+                }
+                returnedModel = asString(raw.model);
+                reasoningTokens = asNumber(asRecord(asRecord(raw.usage)?.completion_tokens_details)?.reasoning_tokens);
+                firstTokenMs = Date.now() - started;
+                const parsed = parseOpenAiResponse(raw, req);
                 const choices = asRecord(raw)?.choices;
                 assistantState = asRecord(asRecord(Array.isArray(choices) ? choices[0] : undefined)?.message);
                 text = parsed.text;
@@ -103,13 +111,15 @@ export class OpenAIChatAdapter {
             }
             else {
                 const partialTools = new Map();
-                for await (const line of sseLines(res)) {
-                    timeout.bump();
+                for await (const line of sseLines(res, timeout.bump)) {
                     const chunk = safeParse(line);
                     const record = asRecord(chunk);
                     if (!record)
                         continue;
+                    checkFrame(record, conn.provider);
+                    returnedModel = asString(record.model) ?? returnedModel;
                     const usage = asRecord(record.usage);
+                    reasoningTokens = asNumber(asRecord(usage?.completion_tokens_details)?.reasoning_tokens) ?? reasoningTokens;
                     inputTokens = asNumber(usage?.prompt_tokens) ?? inputTokens;
                     outputTokens = asNumber(usage?.completion_tokens) ?? outputTokens;
                     cachedTokens = asNumber(asRecord(usage?.prompt_tokens_details)?.cached_tokens) ?? cachedTokens;
@@ -146,14 +156,14 @@ export class OpenAIChatAdapter {
                         yield { type: 'delta', text: piece };
                     }
                     const calls = Array.isArray(delta?.tool_calls) ? delta.tool_calls : [];
-                    for (const callValue of calls) {
+                    for (const [position, callValue] of calls.entries()) {
                         const call = asRecord(callValue);
-                        const index = asNumber(call?.index) ?? 0;
+                        const index = asNumber(call?.index) ?? position;
                         const current = partialTools.get(index) ?? { raw: '' };
                         current.id = asString(call?.id) ?? current.id;
                         const fn = asRecord(call?.function);
                         current.name = asString(fn?.name) ?? current.name;
-                        current.raw += asString(fn?.arguments) ?? '';
+                        current.raw += asString(fn?.arguments) ?? (fn?.arguments === undefined ? '' : JSON.stringify(fn.arguments));
                         partialTools.set(index, current);
                     }
                 }
@@ -171,11 +181,18 @@ export class OpenAIChatAdapter {
                 media.push(item);
                 yield { type: 'context', kind: 'media', data: item };
             }
+            if (!sawTerminal && !text && !toolCalls.length && !media.length && !reasoningText) {
+                throw new AIError('Empty chat completion stream', { kind: 'invalid_response', provider: conn.provider });
+            }
             if (!sawTerminal)
                 yield streamAnomaly('stream ended without a finish_reason');
             const result = makeResult(conn, req, text, toolCalls, finish, started, firstTokenMs, inputTokens, outputTokens);
             if (media.length)
                 result.media = media;
+            if (returnedModel)
+                result.returnedModel = returnedModel;
+            if (reasoningTokens !== undefined)
+                result.usage.reasoningTokens = reasoningTokens;
             if (cachedTokens !== undefined && !result.usage.estimated)
                 result.usage.cachedInputTokens = cachedTokens;
             if (this.profile.quirks?.preserveAssistantState) {
@@ -194,8 +211,8 @@ export class OpenAIChatAdapter {
             timeout.done();
         }
     }
-    listModels(conn) {
-        return listOpenModels(conn, this.profile);
+    listModels(conn, options) {
+        return listOpenModels(conn, this.profile, options);
     }
     health(conn) {
         return health(conn, this.profile);
@@ -217,21 +234,20 @@ export class OpenAIChatAdapter {
         const rows = Array.isArray(record?.data) ? record.data : [];
         // Order by the `index` each row reports, falling back to array order.
         const byIndex = rows
-            .map((row, i) => ({ index: asNumber(asRecord(row)?.index) ?? i, embedding: asEmbedding(asRecord(row)?.embedding) }))
+            .map((row, i) => ({ index: asRecord(row)?.index === undefined ? i : asNumber(asRecord(row)?.index) ?? -1, embedding: asRecord(row)?.embedding }))
             .sort((a, b) => a.index - b.index);
+        if (byIndex.some((row, index) => row.index !== index))
+            throw new AIError('Invalid embedding indices', { kind: 'invalid_response', provider: conn.provider });
         const usage = asRecord(record?.usage);
         const inputTokens = asNumber(usage?.prompt_tokens);
         return {
-            embeddings: byIndex.map((row) => row.embedding),
+            embeddings: validateEmbeddings(byIndex.map(row => row.embedding), inputs.length, conn.provider),
             model: req.model,
             usage: { inputTokens, outputTokens: 0, estimated: inputTokens === undefined },
             source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl },
             raw: data,
         };
     }
-}
-function asEmbedding(value) {
-    return Array.isArray(value) ? value.filter((n) => typeof n === 'number') : [];
 }
 function openAiBody(req, profile, provider) {
     const body = {
@@ -296,7 +312,7 @@ function urlFor(conn, profile, req) {
         return profile.quirks.urlTemplate
             .replace('{baseUrl}', conn.baseUrl)
             .replace('{model}', encodeURIComponent(req.model))
-            .replace('{apiVersion}', apiVersion);
+            .replace('{apiVersion}', encodeURIComponent(apiVersion));
     }
     return joinUrl(conn.baseUrl, '/chat/completions');
 }
@@ -351,7 +367,7 @@ function imagesFrom(value) {
         .filter((url) => !!url)
         .map((url) => mediaFromUrl('image', url, 'image/png'));
 }
-function parseOpenAiResponse(raw) {
+function parseOpenAiResponse(raw, req) {
     const record = asRecord(raw);
     const usage = asRecord(record?.usage);
     const choice = asRecord(Array.isArray(record?.choices) ? record.choices[0] : undefined);
@@ -364,7 +380,7 @@ function parseOpenAiResponse(raw) {
     const audioData = asString(audio?.data);
     if (audioData) {
         const transcript = asString(audio?.transcript);
-        media.push({ type: 'audio', mimeType: 'audio/wav', dataBase64: audioData, ...(transcript ? { transcript } : {}) });
+        media.push({ type: 'audio', mimeType: audioMime(req), dataBase64: audioData, ...(transcript ? { transcript } : {}) });
     }
     return {
         text,
@@ -374,7 +390,7 @@ function parseOpenAiResponse(raw) {
         toolCalls: calls.map((value) => {
             const call = asRecord(value);
             const fn = asRecord(call?.function);
-            const rawArgs = asString(fn?.arguments) ?? '{}';
+            const rawArgs = asString(fn?.arguments) ?? JSON.stringify(fn?.arguments ?? {});
             return { id: asString(call?.id) ?? randomId(), name: asString(fn?.name) ?? 'unknown', raw: rawArgs, arguments: parseArgs(rawArgs) };
         }),
         inputTokens: asNumber(usage?.prompt_tokens),
@@ -397,12 +413,12 @@ function makeResult(conn, req, text, toolCalls, finish, started, firstTokenMs, i
     };
 }
 function mapFinish(finish, hasToolCalls) {
-    if (hasToolCalls || finish === 'tool_calls' || finish === 'function_call')
-        return 'tool';
     if (finish === 'length')
         return 'length';
     if (finish === 'content_filter')
         return 'content_filter';
+    if (hasToolCalls || finish === 'tool_calls' || finish === 'function_call')
+        return 'tool';
     return 'stop';
 }
 /**

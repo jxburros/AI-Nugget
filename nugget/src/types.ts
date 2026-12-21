@@ -43,6 +43,8 @@ export interface ProviderState {
   provider: string;
   model: string;
   protocol?: Connection['protocol'];
+  /** Opaque Responses ID. Keep private and use only with the originating service. */
+  responseId?: string;
   content: Record<string, unknown>[];
 }
 
@@ -159,6 +161,8 @@ export interface RateLimitInfo {
 }
 
 export interface Connection {
+  /** Trusted host transport for this endpoint, overriding the handler default. */
+  fetch?: typeof fetch;
   id: string;
   /**
    * A provider with a profile in the table, or any other string — an unknown
@@ -209,14 +213,14 @@ export interface ResolvedConnection extends Connection {
   baseUrl: string;
   apiKey: string | null;
   headers: Record<string, string>;
-  /** Internal transport bound by the handler; never exposed to hooks. */
-  fetch?: typeof fetch;
 }
 
 export interface Usage {
   /** All prompt tokens, including any read from or written to a prompt cache. */
   inputTokens?: number;
   outputTokens?: number;
+  /** Subset of outputTokens spent reasoning, when reported. */
+  reasoningTokens?: number;
   /** Prompt tokens served from the provider's cache (a subset of `inputTokens`). */
   cachedInputTokens?: number;
   /** Prompt tokens written to the provider's cache on this call (a subset of `inputTokens`). */
@@ -225,6 +229,10 @@ export interface Usage {
 }
 
 export interface ChatResult {
+  /** Actual revision returned by the provider, separate from the requested model. */
+  returnedModel?: string;
+  /** Provider request identifier, when available. */
+  requestId?: string;
   text: string;
   /** Provider rate-limit headers from the final attempt, normalized. */
   rateLimit?: RateLimitInfo;
@@ -306,12 +314,24 @@ export interface ProviderAdapter {
   readonly provider: string;
   chat(conn: ResolvedConnection, req: ChatRequest): Promise<ChatResult>;
   stream(conn: ResolvedConnection, req: ChatRequest): AsyncIterable<StreamEvent>;
-  listModels?(conn: ResolvedConnection): Promise<ModelInfo[]>;
+  listModels?(conn: ResolvedConnection, options?: ListModelsOptions): Promise<ModelInfo[]>;
   health?(conn: ResolvedConnection): Promise<{ ok: boolean; detail?: string }>;
   embed?(conn: ResolvedConnection, req: EmbedRequest): Promise<EmbedResult>;
 }
 
+export interface ListModelsOptions {
+  signal?: AbortSignal;
+  /** Ollama only. Skip per-model /api/show requests when false. */
+  details?: boolean;
+  /** Ollama only. Request a running-model snapshot via /api/ps. */
+  includeLoaded?: boolean;
+}
+
 export interface ModelInfo {
+  /** Omitted when the runtime did not report a running-model snapshot. */
+  loaded?: boolean;
+  /** Digest or revision if reported by the catalog. */
+  revision?: string;
   id: string;
   source: ModelSource;
   contextWindow?: number;
@@ -338,7 +358,7 @@ export interface TelemetrySink {
 
 export interface CallInfo {
   callId: string;
-  connection: Connection;
+  connection: Omit<Connection, 'fetch'>;
   provider: string;
   model: string;
   metadata?: Record<string, unknown>;
@@ -350,10 +370,12 @@ export interface CallInfo {
    * resolved `baseUrl`) without duplicating profile logic. The resolved
    * `apiKey` is intentionally not exposed here.
    */
-  resolved?: Omit<ResolvedConnection, 'apiKey'>;
+  resolved?: Omit<ResolvedConnection, 'apiKey' | 'fetch'>;
 }
 
 export interface CallRecord {
+  returnedModel?: string;
+  requestId?: string;
   callId: string;
   connectionId: string;
   provider: string;

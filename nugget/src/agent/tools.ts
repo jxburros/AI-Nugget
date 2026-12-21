@@ -40,6 +40,12 @@ export function defineTool<A, R>(spec: ToolDefinition<A, R>): ToolSpec<A, R> {
 
 /** Validate arguments with the tool's Standard Schema `input`, or the light built-in check. */
 export async function validateToolInput(tool: ToolSpec, call: ToolCall): Promise<{ ok: true; args: unknown } | { ok: false; message: string }> {
+  // Older compatible runtimes can emit broken JSON with an empty object
+  // fallback. Never execute that fallback as a valid no-argument command.
+  if (call.raw?.trim()) {
+    try { JSON.parse(call.raw); }
+    catch { return { ok: false, message: `Tool ${tool.name} returned malformed arguments` }; }
+  }
   if (!tool.input) return validateToolArgs(tool, call);
   const result = await tool.input['~standard'].validate(call.arguments);
   if (result.issues) {
@@ -52,14 +58,15 @@ export async function validateToolInput(tool: ToolSpec, call: ToolCall): Promise
 /**
  * Light validation only: object-ness, `required` presence, and top-level
  * `properties[key].type` against JS typeof/Array.isArray/Number.isInteger.
- * It does not implement full JSON Schema — no `enum`, nested `properties`,
+ * Also checks top-level additionalProperties: false and scalar property enums.
+ * It does not implement full JSON Schema — no nested `properties`,
  * `oneOf`/`anyOf`, numeric bounds, string `pattern`, array `items` schemas, or
- * `additionalProperties`. That's intentional for a zero-dependency nugget; a
+ * schema-valued additionalProperties. That's intentional for a zero-dependency nugget; a
  * caller that needs stricter guarantees should validate `args` again inside
  * `tool.execute` with its own schema library.
  */
 export function validateToolArgs(tool: ToolSpec, call: ToolCall): { ok: true; args: unknown } | { ok: false; message: string } {
-  const schema = tool.parameters as { required?: unknown; properties?: unknown; type?: unknown };
+  const schema = tool.parameters as { required?: unknown; additionalProperties?: unknown; properties?: unknown; type?: unknown };
   if (schema.type && schema.type !== 'object') return { ok: false, message: `Tool ${tool.name} parameters must be an object schema` };
   if (typeof call.arguments !== 'object' || call.arguments === null || Array.isArray(call.arguments)) {
     return { ok: false, message: `Tool ${tool.name} expected object arguments` };
@@ -67,13 +74,22 @@ export function validateToolArgs(tool: ToolSpec, call: ToolCall): { ok: true; ar
   const args = call.arguments as Record<string, unknown>;
   const required = Array.isArray(schema.required) ? schema.required.filter((key): key is string => typeof key === 'string') : [];
   for (const key of required) {
-    if (!(key in args)) return { ok: false, message: `Tool ${tool.name} missing required argument: ${key}` };
+    if (!Object.hasOwn(args, key)) return { ok: false, message: `Tool ${tool.name} missing required argument: ${key}` };
   }
-  const properties = schema.properties && typeof schema.properties === 'object' ? schema.properties as Record<string, { type?: string }> : {};
+  const properties = schema.properties && typeof schema.properties === 'object' ? schema.properties as Record<string, { type?: string | string[]; enum?: unknown[] }> : {};
+  if (schema.additionalProperties === false) {
+    const extra = Object.keys(args).find(key => !Object.hasOwn(properties, key));
+    if (extra !== undefined) return { ok: false, message: `Tool ${tool.name} unexpected argument: ${extra}` };
+  }
   for (const [key, spec] of Object.entries(properties)) {
-    if (!(key in args) || spec.type === undefined) continue;
+    if (!Object.hasOwn(args, key) || !spec) continue;
     const value = args[key];
-    const ok = matchesType(value, spec.type);
+    if (Array.isArray(spec.enum) && spec.enum.every(v => v === null || typeof v !== 'object') && !spec.enum.includes(value)) {
+      return { ok: false, message: `Tool ${tool.name} argument ${key} is outside its enum` };
+    }
+    if (spec.type === undefined) continue;
+    const types = Array.isArray(spec.type) ? spec.type : [spec.type];
+    const ok = types.some(type => matchesType(value, type));
     if (!ok) return { ok: false, message: `Tool ${tool.name} argument ${key} must be ${spec.type}` };
   }
   return { ok: true, args };
@@ -81,6 +97,7 @@ export function validateToolArgs(tool: ToolSpec, call: ToolCall): { ok: true; ar
 
 function matchesType(value: unknown, type: string): boolean {
   if (type === 'array') return Array.isArray(value);
+  if (type === 'number') return Number.isFinite(value);
   if (type === 'integer') return typeof value === 'number' && Number.isInteger(value);
   if (type === 'null') return value === null;
   if (type === 'object') return typeof value === 'object' && value !== null && !Array.isArray(value);

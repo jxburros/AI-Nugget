@@ -22,7 +22,6 @@ class ConverseAdapter {
         return { ok: false, detail: 'Converse has no lightweight health probe; validate with an explicit model call.' };
     }
     async *stream(conn, req) {
-        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         const started = Date.now();
         let firstTokenMs = null;
         let stop;
@@ -36,6 +35,7 @@ class ConverseAdapter {
             throw (0, base_js_1.mcpUnsupported)(conn.provider, 'Converse');
         if (req.promptCache)
             yield (0, base_js_1.promptCacheUnsupported)(conn.provider);
+        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
             const response = await (0, transport_js_1.postResponse)((0, util_js_1.joinUrl)(conn.baseUrl, `/model/${encodeURIComponent(req.model)}/${buffered ? 'converse' : 'converse-stream'}`), converseBody(conn, req), conn.headers, timeout.signal, conn.provider, conn.fetch);
             if (buffered) {

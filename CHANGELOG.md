@@ -3,6 +3,26 @@
 All notable changes to AI Nugget are recorded here. This project follows the
 phased build in `development-plan.md`; entries note which phase they advance.
 
+## 2026-12-21 - Codex — 0.8.2
+
+### Changed
+
+- Added connection-specific transport, strict environment configuration, abortable model catalogs and optional Ollama loaded status.
+- Hardened credential handling, MCP and model policy checks, streaming, embeddings, tool execution and agent cancellation.
+- Preserved request and model identifiers, opaque continuation state, reasoning usage and tool results across providers.
+- Updated integration starters, demo validation, dependency locks, CI and upgrade guidance. See the [audit](docs/studio-audit.md).
+
+### Not completed
+
+- Six live checks remained gated. No paid calls, live local inference, Studio migration or publication. See the [capability review](docs/capability-review.md) for deferred protocols.
+
+### Notes
+
+- Lint, typecheck, build and vendorable build passed. Each of Node 20, 22, 24 and Chromium passed 402 offline tests. All eight standalone example packages passed verification and npm audit.
+
+<!-- markdownlint-disable MD024 -->
+<!-- Historical entries can share a date and author. -->
+
 ## 0.8.1 — 2026-12-20
 
 Document provider compatibility checks and refresh development dependencies flagged by OSV.
@@ -10,6 +30,7 @@ Document provider compatibility checks and refresh development dependencies flag
 ## 2026-11-10 - Claude — 0.8.0
 
 ### Changed
+
 - **Perplexity (breaking):** the profile now defaults to the Orchestrator API
   (`https://api.perplexity.ai/orchestrator/v1`) with stream usage, strict
   `json_schema`, `max_completion_tokens` and reasoning replay, because Sonar
@@ -57,6 +78,7 @@ Document provider compatibility checks and refresh development dependencies flag
 - Reasoning replay echoes the field it arrived in (`reasoning` or `reasoning_content`).
 
 ### Not completed
+
 - Live provider calls: no credentials available; all new and changed profiles
   are mock-verified only.
 - OpenRouter/Vercel `reasoning_details` replay is not implemented.
@@ -66,6 +88,7 @@ Document provider compatibility checks and refresh development dependencies flag
 - Open Responses WebSocket transport and `/responses/compact` are not implemented.
 
 ### Notes
+
 - Validation: `npm test` (324 passed), `npm run test:browser` (324 passed),
   `npm run lint`, `npm run typecheck`, `npm run build`, `npm run build:nugget`.
 - Version 0.7.5 → 0.8.0 (minor, not patch: the Perplexity default endpoint and
@@ -74,6 +97,7 @@ Document provider compatibility checks and refresh development dependencies flag
 ## 2026-10-27 - Codex — 0.7.5
 
 ### Changed
+
 - Added eleven profiles: MiniMax, Z.AI, DashScope, Hugging Face, DeepInfra,
   SambaNova, NVIDIA NIM, Cloudflare, Bedrock, Vertex and Azure OpenAI v1.
 - Added explicit Responses and native Converse/ConverseStream protocols,
@@ -85,11 +109,13 @@ Document provider compatibility checks and refresh development dependencies flag
   and the proposed optional media/document/retrieval operations plan.
 
 ### Not completed
+
 - Paid live-provider tests: no configured provider credentials. Publishing and
   production releases are separate from these reviewable changes.
 - Optional operations (audit item 13) are planned, not implemented.
 
 ### Notes
+
 - Validation: Node and Chromium contract suites, typecheck, lint, build and
   generated nugget checks; npm audit reports zero vulnerabilities on 2026-10-27.
 - Existing issue #91's vulnerability count was not reproduced; #89 is addressed
@@ -100,6 +126,7 @@ Document provider compatibility checks and refresh development dependencies flag
 Release-pipeline fix; no source or package-content change from 0.7.3.
 
 ### Changed
+
 - `.github/workflows/publish.yml`, `.github/workflows/release-validation.yml`
   and `.release/README.md`: release-infrastructure pin `181636b` → `d7f42f9`.
   The 0.7.3 Release run published to npm and GitHub Packages, then its final
@@ -111,10 +138,12 @@ Release-pipeline fix; no source or package-content change from 0.7.3.
   nugget/VERSION.txt, README, UPGRADING, release notes).
 
 ### Not completed
+
 - 0.7.3 is on npm and has a `v0.7.3` tag but no GitHub release; this change
   does not backfill it.
 
 ### Notes
+
 - Validation: `release.mjs validate` from the `d7f42f9` toolkit passes against
   `origin/main`; `build:nugget` regenerated only `nugget/VERSION.txt`.
 
@@ -123,6 +152,7 @@ Release-pipeline fix; no source or package-content change from 0.7.3.
 Release-pipeline fix; no source or package-content change from 0.7.2.
 
 ### Changed
+
 - `.github/workflows/publish.yml`: both publish jobs (npm and GitHub Packages)
   now pass the tarball as `./package-output/<name>.tgz`. The bare
   `package-output/<name>.tgz` made npm 11 treat it as GitHub `owner/repo`
@@ -132,9 +162,11 @@ Release-pipeline fix; no source or package-content change from 0.7.2.
   nugget/VERSION.txt, README, UPGRADING, release notes).
 
 ### Not completed
+
 - None.
 
 ### Notes
+
 - Validation: reproduced the failure locally with npm 11.19.0
   (`npm publish package-output/x.tgz --dry-run` → the same `git ls-remote`
   error) and confirmed `./package-output/x.tgz` dry-runs a publish of the
@@ -147,6 +179,7 @@ Studio). Patch release on top of 0.7.1; neither 0.7.1 nor 0.7.2 is published to
 npm yet (registry `latest` is 0.7.0).
 
 ### Changed
+
 - **`typesVersions` in `package.json`** maps `@jxburros/ai-nugget/agent` to
   `dist/agent/index.d.ts`, so TypeScript consumers on classic `node10`
   resolution (the default for `module: commonjs`, e.g. AI Server Studio's
@@ -176,6 +209,7 @@ npm yet (registry `latest` is 0.7.0).
   work).
 
 ### Not completed
+
 - No dedicated `jx-runtime` provider profile. It fails the Feature Admission
   Test's second criterion: without it streamed usage is honestly marked
   `estimated: true` (nothing leaks, hangs, fakes success, or drops output), and
@@ -186,6 +220,7 @@ npm yet (registry `latest` is 0.7.0).
   condition points at ESM declarations for `require` too.
 
 ### Notes
+
 - Validation: `npm run typecheck`, `npm run lint`, `npm test` (229 passed, 6
   live tests skipped), `npm run test:browser` (229 passed, headless Chromium),
   `npm run build` and `npm run build:nugget` (no `dist/`/`nugget/` drift), and
@@ -194,26 +229,32 @@ npm yet (registry `latest` is 0.7.0).
 ## 2026-10-24 - Codex — 0.7.1
 
 ### Changed
+
 - Correct modern Claude sampling, adaptive reasoning effort, native JSON schema output and unsupported forced-tool choices.
 - Preserve complete ordered Anthropic content in opaque providerState and replay it within native agent tool loops, including thinking signatures and redacted thinking.
 - Classify SSE API errors as typed failures; stop retries after reasoning output and normalize refusals to content_filter.
 - Regenerate ESM, CommonJS and vendorable distributions; synchronize release version 0.7.1 and migration/provider documentation.
 
 ### Not completed
+
 - Live Anthropic requests and registry publication were not performed.
 
 ### Notes
+
 - Validation: 228 Node and 228 Chromium contract tests passed; build, build:nugget and lint passed. Six credential-gated live tests skipped.
 
 ## 2026-09-08 - Codex
 
 ### Changed
+
 - Added the official AI Nugget logo at `assets/ai-nugget-logo.png` and display it in the README.
 
 ### Not completed
+
 - Automated tests not run; this change only adds a static image asset and documentation markup.
 
 ### Notes
+
 - Validation: verified the PNG dimensions (1254 × 1254) and transparent alpha background.
 
 ## 2026-09-05 - Claude — 0.7.0
@@ -307,7 +348,7 @@ code reviews.
 
 ### Changed
 
-**Security / correctness**
+#### Security / correctness
 
 - `beforeCall` hooks no longer receive a plaintext key. `info.connection.keyRef`
   is masked for `{ kind: 'literal' }` refs, and `info.resolved` now also masks
@@ -329,7 +370,7 @@ code reviews.
   llama.cpp-style backend sending a JSON *string* no longer fails
   `validateToolArgs` with a misleading "expected object arguments". (#68)
 
-**Observability**
+#### Observability
 
 - Stream-anomaly detection now exists on all four engines, not just
   `openaiChat`: a stream ending without its terminal marker (Anthropic
@@ -346,7 +387,7 @@ code reviews.
   retries of one logical call, mitigating double-billing when a connection drops
   after generation completes. A caller-supplied header is never overwritten. (#65)
 
-**Types and structure**
+#### Types and structure
 
 - `Connection.provider` is typed `KnownProvider | (string & {})` — autocomplete
   and typo-catching for the 19 profiled providers, with the `openai-compat`
@@ -358,7 +399,7 @@ code reviews.
   into `adapters/engines/base.ts` and imported them across all four engines. (#63)
 - Removed the never-called `requireResponse()` export from `base.ts`. (#69)
 
-**Tests**
+#### Tests
 
 - `tests/redact-patterns.test.ts` — every pattern in `SECRET_PATTERNS` has a
   representative sample, plus end-to-end proof that a non-`sk-` secret is
@@ -373,7 +414,7 @@ code reviews.
   anomaly parity across all four engines, the JSON-mode downgrade signal, the
   policy warning, and idempotency-key stability across retries.
 
-**Documentation**
+#### Documentation
 
 - `README.md` cut from 471 to ~140 lines: a 15-line quick start above the fold
   with the Node version requirement next to the install command, the two
@@ -930,6 +971,7 @@ documented. Bumped `version` to `0.3.0`.
 ## 2026-07-05 - Claude
 
 ### Changed
+
 - **`promptJson` mode can request several tools per turn.** `callsFromPromptJson`
   now parses the batched `{"tools":[…]}` form and a bare array of directives in
   addition to the single `{"tool","input"}` object, so a promptJson-mode model
@@ -941,9 +983,11 @@ documented. Bumped `version` to `0.3.0`.
   contract. Updated `README.md` and `design.md` cross-references accordingly.
 
 ### Not completed
+
 - None.
 
 ### Notes
+
 - Validation: `npm test` (72 passed, 6 env-gated skips), `npm run test:browser`
   (72 passed), `npm run build`, and `npm run build:nugget` — `dist/` and
   `nugget/` regenerated so the committed builds are not stale. Live smoke tests

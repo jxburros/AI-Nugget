@@ -14,9 +14,10 @@ function estimatedUsage(inputText, outputText) {
     };
 }
 function mergeUsage(a, b) {
-    return {
-        inputTokens: (a.inputTokens ?? 0) + (b.inputTokens ?? 0),
-        outputTokens: (a.outputTokens ?? 0) + (b.outputTokens ?? 0),
-        estimated: a.estimated || b.estimated,
-    };
+    const usage = { estimated: a.estimated || b.estimated };
+    for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+        if (a[key] !== undefined || b[key] !== undefined)
+            usage[key] = (a[key] ?? 0) + (b[key] ?? 0);
+    }
+    return usage;
 }

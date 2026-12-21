@@ -128,3 +128,17 @@ function timestamp(value: string | null): number | undefined {
   const time = Date.parse(value);
   return Number.isNaN(time) ? undefined : Math.max(0, time - Date.now());
 }
+
+
+/** Policy labels and units are arbitrary provider strings and can echo credentials. */
+export function redactRateLimit(info: RateLimitInfo | undefined, redact: (value: string) => string): RateLimitInfo | undefined {
+  if (!info?.policies) return info;
+  return {
+    ...info,
+    policies: info.policies.map(policy => ({
+      ...policy,
+      name: redact(policy.name),
+      ...(policy.unit ? { unit: redact(policy.unit) } : {}),
+    })),
+  };
+}

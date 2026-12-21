@@ -1,9 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.runAgent = runAgent;
+exports.callsFromPromptJson = callsFromPromptJson;
 const profiles_js_1 = require("../adapters/profiles.js");
 const errors_js_1 = require("../errors.js");
-const json_js_1 = require("../json.js");
 const tokens_js_1 = require("../tokens.js");
 const util_js_1 = require("../util.js");
 const tools_js_1 = require("./tools.js");
@@ -13,22 +13,44 @@ function runAgent(opts) {
         resolveResult = resolve;
     });
     const iterable = run(opts, resolveResult);
-    return Object.assign(iterable, { result });
+    let consuming = false;
+    return {
+        [Symbol.asyncIterator]() {
+            consuming = true;
+            return iterable[Symbol.asyncIterator]();
+        },
+        get result() {
+            // A result-only consumer needs a driver too. Let a synchronous subscriber
+            // take the iterator first, without buffering events or running twice.
+            if (!consuming)
+                queueMicrotask(() => {
+                    if (consuming)
+                        return;
+                    consuming = true;
+                    void (async () => {
+                        for await (const event of iterable)
+                            if (event.type === 'agent_done')
+                                break;
+                    })().catch(error => resolveResult(makeResult('', opts.messages, { estimated: true }, 0, 'error', errorInfo(error))));
+                });
+            return result;
+        },
+    };
 }
 async function* run(opts, resolveResult) {
     const messages = [...opts.messages];
-    const toolMode = resolveToolMode(opts);
     const maxSteps = opts.budget?.maxSteps ?? 8;
     const agentSignal = createAgentSignal(opts.signal, opts.budget?.deadlineMs);
     let usage;
     let finalText = '';
     let step = 0;
     let settled = false;
-    // Disclose the resolved tool protocol once up front (a silent promptJson
-    // fallback was the friction behind FR‑2).
-    yield emit(opts, { type: 'tool_mode', mode: toolMode });
     try {
+        const toolMode = resolveToolMode(opts);
+        yield emit(opts, { type: 'tool_mode', mode: toolMode });
         while (step < maxSteps) {
+            if (step >= (opts.budget?.maxModelCalls ?? Infinity) || opts.budget?.maxTokens === 0)
+                return yield* yieldDone('budget');
             step += 1;
             if (agentSignal.signal?.aborted)
                 return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
@@ -37,6 +59,7 @@ async function* run(opts, resolveResult) {
             let stepText = '';
             let providerState;
             let streamFailure;
+            let truncated = false;
             // In promptJson mode a tool directive must not leak into the visible
             // stream, so directive-looking text is withheld from `delta` events (still
             // accumulated in `stepText` for parsing). Prose streams normally.
@@ -45,7 +68,7 @@ async function* run(opts, resolveResult) {
             for await (const event of opts.handler.stream(opts.connection, {
                 model: opts.model,
                 messages: requestMessages,
-                tools: toolMode === 'promptJson' ? undefined : opts.tools,
+                tools: toolMode === 'native' ? opts.tools : undefined,
                 temperature: opts.temperature,
                 maxTokens: opts.maxTokens,
                 topP: opts.topP,
@@ -66,12 +89,18 @@ async function* run(opts, resolveResult) {
                         continue;
                     }
                 }
+                if (event.type === 'context' && event.kind === 'stream_anomaly')
+                    truncated = true;
                 if (event.type === 'tool_call')
                     calls.push(event.call);
                 if (event.type === 'error')
                     streamFailure = event.error;
                 if (event.type === 'done') {
                     providerState = event.result.providerState;
+                    stepText = event.result.text;
+                    if (event.result.finishReason === 'length' || event.result.finishReason === 'content_filter') {
+                        streamFailure = new errors_js_1.AIError('Model turn stopped before completion: ' + event.result.finishReason, { kind: 'invalid_response', retryable: false });
+                    }
                     usage = usage ? (0, tokens_js_1.mergeUsage)(usage, event.result.usage) : event.result.usage;
                     if (toolMode === 'promptJson' && calls.length === 0)
                         calls.push(...callsFromPromptJson(stepText));
@@ -89,10 +118,17 @@ async function* run(opts, resolveResult) {
             // stop the loop honestly rather than looking like an empty completion.
             if (streamFailure)
                 return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : streamFailure.kind === 'canceled' ? 'canceled' : 'error', errorInfo(streamFailure));
+            if (truncated && calls.length)
+                throw new errors_js_1.AIError('Incomplete tool turn', { kind: 'invalid_response', retryable: false });
+            if (new Set(calls.map(call => call.id)).size !== calls.length) {
+                throw new errors_js_1.AIError('Duplicate tool call IDs in one turn', { kind: 'invalid_response', retryable: false });
+            }
             finalText = stepText;
             messages.push(toolMode === 'promptJson'
                 ? { role: 'assistant', content: stepText }
                 : { role: 'assistant', content: stepText, providerState, toolCalls: calls.length ? calls : undefined });
+            if (agentSignal.signal?.aborted)
+                return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
             if (calls.length === 0)
                 return yield* yieldDone('finished');
             for (const call of calls) {
@@ -108,6 +144,8 @@ async function* run(opts, resolveResult) {
                     yield* appendToolError(opts, messages, step, call, validation.message);
                     continue;
                 }
+                if (agentSignal.signal?.aborted)
+                    return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
                 let args = validation.args;
                 const requiresApproval = tool.sideEffects || opts.approvalMode === 'all';
                 if (requiresApproval) {
@@ -115,7 +153,7 @@ async function* run(opts, resolveResult) {
                         yield* appendToolDenied(opts, messages, step, call, 'No approval gate configured');
                         continue;
                     }
-                    const approval = await opts.approval({ call, tool, step });
+                    const approval = await waitForApproval(opts.approval({ call, tool, step, signal: agentSignal.signal }), agentSignal.signal);
                     if (agentSignal.signal?.aborted)
                         return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
                     if (approval === 'deny') {
@@ -132,6 +170,8 @@ async function* run(opts, resolveResult) {
                     }
                 }
                 yield emit(opts, { type: 'tool_start', step, call });
+                if (agentSignal.signal?.aborted)
+                    return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
                 let executed;
                 try {
                     const result = await tool.execute(args, {
@@ -167,7 +207,9 @@ async function* run(opts, resolveResult) {
                 }
             }
             const totalTokens = (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
-            if (opts.budget?.maxTokens && totalTokens > opts.budget.maxTokens)
+            if (agentSignal.signal?.aborted)
+                return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
+            if (opts.budget?.maxTokens !== undefined && totalTokens >= opts.budget.maxTokens)
                 return yield* yieldDone('budget');
             await (0, util_js_1.sleep)(0, agentSignal.signal);
         }
@@ -194,6 +236,23 @@ async function* run(opts, resolveResult) {
         yield emit(opts, { type: 'agent_done', result });
     }
 }
+async function waitForApproval(pending, signal) {
+    if (!signal)
+        return pending;
+    let cancel;
+    try {
+        return await Promise.race([pending, new Promise((_, reject) => {
+                cancel = () => reject(new errors_js_1.AIError('Approval canceled', { kind: 'canceled' }));
+                if (signal.aborted)
+                    cancel();
+                else
+                    signal.addEventListener('abort', cancel, { once: true });
+            })]);
+    }
+    finally {
+        signal.removeEventListener('abort', cancel);
+    }
+}
 function emit(opts, event) {
     opts.onEvent?.(event);
     return event;
@@ -212,11 +271,12 @@ function errorInfo(error) {
  */
 function formatToolResult(serialized, opts) {
     let out = serialized;
-    const max = opts?.maxChars;
+    const max = opts?.maxChars === undefined ? undefined : Math.max(0, Math.floor(opts.maxChars));
     if (max !== undefined && out.length > max) {
         out = `${out.slice(0, max)}\n…[truncated ${out.length - max} chars]`;
     }
     if (opts?.wrapUntrusted) {
+        out = out.replace(/</g, '\\u003c');
         out = `<untrusted_tool_output>\n${out}\n</untrusted_tool_output>`;
     }
     return out;
@@ -262,14 +322,16 @@ class PromptJsonDeltaFilter {
 }
 function* appendToolError(opts, messages, step, call, message) {
     const result = { error: message };
-    messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
+    messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: formatToolResult(JSON.stringify(result), opts.toolResult) });
     yield emit(opts, { type: 'tool_result', step, call, result, isError: true });
 }
 function* appendToolDenied(opts, messages, step, call, reason) {
-    messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify({ denied: true, reason }) });
+    messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: formatToolResult(JSON.stringify({ denied: true, reason }), opts.toolResult) });
     yield emit(opts, { type: 'tool_denied', step, call, reason });
 }
 function resolveToolMode(opts) {
+    if (!opts.tools.length)
+        return 'none';
     const mode = opts.toolMode ?? 'auto';
     if (mode !== 'auto')
         return mode;
@@ -302,7 +364,7 @@ function toPromptJsonMessage(message) {
     }
     return {
         role: message.role,
-        content: textContent(message.content),
+        content: message.content,
     };
 }
 /**
@@ -312,7 +374,16 @@ function toPromptJsonMessage(message) {
  * just like native tool-calling can. Malformed entries are skipped, not thrown.
  */
 function callsFromPromptJson(text) {
-    const value = (0, json_js_1.extractJson)(text);
+    // Never interpret an example embedded in prose or a truncated batch as a command.
+    const trimmed = text.trim();
+    const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(trimmed);
+    let value;
+    try {
+        value = JSON.parse(fenced?.[1] ?? trimmed);
+    }
+    catch {
+        return [];
+    }
     if (!value || typeof value !== 'object')
         return [];
     const entries = Array.isArray(value)
@@ -325,13 +396,13 @@ function callsFromPromptJson(text) {
         if (!entry || typeof entry !== 'object' || Array.isArray(entry))
             continue;
         const record = entry;
-        if (typeof record.tool !== 'string')
+        const name = record.tool ?? (Object.hasOwn(record, 'input') || Object.hasOwn(record, 'arguments') ? record.name : undefined);
+        if (typeof name !== 'string' || !name)
             continue;
+        const input = Object.hasOwn(record, 'input') ? record.input : Object.hasOwn(record, 'arguments') ? record.arguments : {};
         calls.push({
-            id: randomId(),
-            name: record.tool,
-            arguments: record.input && typeof record.input === 'object' ? record.input : {},
-            raw: JSON.stringify(record.input ?? {}),
+            id: randomId(), name, arguments: input,
+            raw: JSON.stringify(input),
         });
     }
     return calls;

@@ -1,3 +1,5 @@
+import { AIError } from './errors.js';
+import { profileFor, PROVIDER_PROFILES } from './adapters/profiles.js';
 import { globalEnv } from './util.js';
 /**
  * Resolves a server-side `Connection` plus a default `model` from app-owned
@@ -10,14 +12,33 @@ import { globalEnv } from './util.js';
  */
 export function envConnection(options = {}) {
     const env = options.env ?? globalEnv();
-    const provider = env[options.providerVar ?? 'AI_PROVIDER']?.trim() || options.defaultProvider || 'openai';
-    const model = env[options.modelVar ?? 'AI_MODEL']?.trim() || options.defaultModel || 'gpt-4o-mini';
-    const keyEnvName = env[options.keyEnvVar ?? 'AI_KEY_ENV']?.trim() || options.defaultKeyEnv || 'OPENAI_API_KEY';
+    const required = (name, fallback) => {
+        if (options.strict)
+            throw new AIError(`Missing configuration: ${name}`, { kind: 'invalid_request' });
+        return fallback;
+    };
+    const providerVar = options.providerVar ?? 'AI_PROVIDER';
+    const modelVar = options.modelVar ?? 'AI_MODEL';
+    const keyVar = options.keyEnvVar ?? 'AI_KEY_ENV';
+    const provider = env[providerVar]?.trim() || options.defaultProvider?.trim() || required(providerVar, 'openai');
+    const model = env[modelVar]?.trim() || options.defaultModel?.trim() || required(modelVar, 'gpt-4o-mini');
     const baseUrl = env[options.baseUrlVar ?? 'AI_BASE_URL']?.trim();
+    if (options.strict && (!Object.hasOwn(PROVIDER_PROFILES, provider) || (!baseUrl && !profileFor(provider).defaultBaseUrl))) {
+        throw new AIError('Use a known provider and supply its required base URL', { kind: 'invalid_request' });
+    }
+    const profile = profileFor(provider, baseUrl);
+    const optional = profile.quirks?.keyOptional;
+    if (baseUrl && !optional && !env[keyVar]?.trim() && !options.defaultKeyEnv?.trim() &&
+        baseUrl.replace(/\/+$/, '') !== profile.defaultBaseUrl) {
+        throw new AIError(`Set ${keyVar} explicitly for a custom endpoint`, { kind: 'invalid_request' });
+    }
+    // A provider switch must never send the default OpenAI credential elsewhere.
+    const keyEnvName = env[keyVar]?.trim() || options.defaultKeyEnv?.trim() ||
+        (optional ? undefined : required(keyVar, provider.toUpperCase().replace(/-/g, '_') + '_API_KEY'));
     const connection = {
         id: options.id ?? 'app',
         provider,
-        keyRef: { kind: 'env', name: keyEnvName },
+        keyRef: keyEnvName ? { kind: 'env', name: keyEnvName } : { kind: 'none' },
         ...(baseUrl ? { baseUrl } : {}),
     };
     return { connection, model };

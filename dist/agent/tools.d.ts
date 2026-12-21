@@ -37,9 +37,10 @@ export declare function validateToolInput(tool: ToolSpec, call: ToolCall): Promi
 /**
  * Light validation only: object-ness, `required` presence, and top-level
  * `properties[key].type` against JS typeof/Array.isArray/Number.isInteger.
- * It does not implement full JSON Schema — no `enum`, nested `properties`,
+ * Also checks top-level additionalProperties: false and scalar property enums.
+ * It does not implement full JSON Schema — no nested `properties`,
  * `oneOf`/`anyOf`, numeric bounds, string `pattern`, array `items` schemas, or
- * `additionalProperties`. That's intentional for a zero-dependency nugget; a
+ * schema-valued additionalProperties. That's intentional for a zero-dependency nugget; a
  * caller that needs stricter guarantees should validate `args` again inside
  * `tool.execute` with its own schema library.
  */

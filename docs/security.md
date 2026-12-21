@@ -119,12 +119,12 @@ input or cause side effects.
 
 ## Tool-argument validation is a filter, not a boundary
 
-`validateToolArgs` checks **object-ness, `required` presence, and top-level
-`properties[key].type`**. It is not a JSON Schema implementation: no `enum`, no
-nested object schemas, no array `items`, no numeric bounds, no `pattern`, no
-`oneOf`/`anyOf`, no `additionalProperties`. That's deliberate for a
-zero-dependency nugget — but it means passing validation proves almost nothing
-about the *values*.
+The built-in check requires an object and checks required own fields, top-level
+property types (including type arrays), scalar property enums and
+`additionalProperties: false`. Nested schemas, array items, numeric bounds,
+patterns, schema-valued additional properties and `oneOf` or `anyOf` need a
+validator supplied as [tool input](agent-loop.md#argument-validation).
+Authorization and path safety still belong in the tool.
 
 **Validate again inside every `execute()`.** The pattern:
 

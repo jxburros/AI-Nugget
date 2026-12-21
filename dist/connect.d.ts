@@ -1,5 +1,7 @@
 import type { Connection } from './types.js';
 export interface EnvConnectionOptions {
+    /** Require an explicit provider, model and (for hosted providers) key variable. */
+    strict?: boolean;
     /** Read from this env-like object instead of the process/global environment. */
     env?: Record<string, string | undefined>;
     /** Connection id. Defaults to `'app'`. */

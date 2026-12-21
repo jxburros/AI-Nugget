@@ -32,6 +32,7 @@ class AnthropicAdapter {
         let text = '';
         let inputTokens;
         let outputTokens;
+        let returnedModel;
         const cache = {};
         let stopReason;
         let sawTerminal = false;
@@ -39,7 +40,6 @@ class AnthropicAdapter {
         const responseBlocks = new Map();
         // Partial tool_use blocks keyed by content-block index (input_json_delta accumulation).
         const blocks = new Map();
-        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
         // Anthropic JSON mode is implemented as a forced `json_output` tool, which
         // cannot coexist with the caller's own tools — same silent-downgrade shape
@@ -54,6 +54,7 @@ class AnthropicAdapter {
         if (req.responseFormat?.type === 'json' && nativeJson && !req.responseFormat.schema) {
             yield { type: 'context', kind: 'json_mode_downgraded', data: { provider: conn.provider, reason: 'Claude native JSON outputs require a schema; using a JSON instruction without constrained decoding.' } };
         }
+        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
             // The MCP connector is a beta: the header is added only when servers are sent.
             const headers = req.mcpServers?.length ? withBeta(conn.headers, MCP_BETA) : conn.headers;
@@ -61,6 +62,10 @@ class AnthropicAdapter {
             const contentType = res.headers.get('content-type') ?? '';
             if (!contentType.includes('text/event-stream')) {
                 const data = await res.json();
+                (0, base_js_1.checkFrame)((0, util_js_1.asRecord)(data), conn.provider);
+                if (!Array.isArray((0, util_js_1.asRecord)(data)?.content))
+                    throw new errors_js_1.AIError('Missing Anthropic content', { kind: 'invalid_response', provider: conn.provider });
+                returnedModel = (0, util_js_1.asString)((0, util_js_1.asRecord)(data)?.model);
                 const parsed = parseResponse(data);
                 const content = (0, util_js_1.asRecord)(data)?.content;
                 if (Array.isArray(content))
@@ -89,8 +94,7 @@ class AnthropicAdapter {
                 }
             }
             else {
-                for await (const line of (0, transport_js_1.sseLines)(res)) {
-                    timeout.bump();
+                for await (const line of (0, transport_js_1.sseLines)(res, timeout.bump)) {
                     const record = (0, util_js_1.asRecord)((0, base_js_1.safeParse)(line));
                     if (!record)
                         continue;
@@ -101,6 +105,7 @@ class AnthropicAdapter {
                         throw (0, errors_js_1.classify)(statuses[(0, util_js_1.asString)(error?.type) ?? ''] ?? 500, JSON.stringify(record), conn.provider);
                     }
                     else if (type === 'message_start') {
+                        returnedModel = (0, util_js_1.asString)((0, util_js_1.asRecord)(record.message)?.model);
                         const usage = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(record.message)?.usage);
                         inputTokens = readUsage(usage, cache) ?? inputTokens;
                         outputTokens = (0, util_js_1.asNumber)(usage?.output_tokens) ?? outputTokens;
@@ -185,11 +190,15 @@ class AnthropicAdapter {
                     }
                 }
             }
+            if (blocks.size || (!sawTerminal && !text && !emittedTools.length && !responseBlocks.size)) {
+                throw new errors_js_1.AIError('Incomplete Anthropic response', { kind: 'invalid_response', provider: conn.provider });
+            }
             if (!sawTerminal)
                 yield (0, base_js_1.streamAnomaly)('stream ended without a stop_reason or message_stop');
             const hasTools = emittedTools.length > 0;
             yield { type: 'done', result: {
                     text,
+                    ...(returnedModel ? { returnedModel } : {}),
                     providerState: { provider: conn.provider, model: req.model, content: [...responseBlocks.entries()].sort(([a], [b]) => a - b).map(([, block]) => block) },
                     toolCalls: hasTools ? emittedTools : undefined,
                     finishReason: mapStop(stopReason, hasTools),
@@ -213,19 +222,18 @@ class AnthropicAdapter {
      * already applied to `conn.headers`). The endpoint does not report a context
      * window, so `contextWindow` is left undefined rather than guessed.
      */
-    async listModels(conn) {
-        const { data } = await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, '/v1/models'), {
-            method: 'GET',
-            headers: conn.headers,
-            timeoutMs: Math.min(conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS, 15_000),
-            provider: conn.provider,
-            fetch: conn.fetch,
-        });
-        const rows = Array.isArray((0, util_js_1.asRecord)(data)?.data) ? (0, util_js_1.asRecord)(data).data : [];
-        return rows
-            .map((row) => (0, util_js_1.asString)((0, util_js_1.asRecord)(row)?.id))
-            .filter((id) => Boolean(id))
-            .map((id) => ({ id, source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl } }));
+    async listModels(conn, options = {}) {
+        const models = [];
+        for await (const rows of (0, base_js_1.modelPages)(conn, '/v1/models', options.signal)) {
+            for (const row of rows) {
+                const id = (0, util_js_1.asString)(row.id);
+                if (!id)
+                    continue;
+                const window = (0, util_js_1.asNumber)(row.max_input_tokens);
+                models.push({ id, ...(window ? { contextWindow: window } : {}), source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl } });
+            }
+        }
+        return models;
     }
 }
 exports.AnthropicAdapter = AnthropicAdapter;
@@ -330,7 +338,7 @@ function toAnthropicMessages(messages, model) {
         const content = [];
         while (index < messages.length && messages[index]?.role === 'tool') {
             const toolMessage = messages[index];
-            content.push({ type: 'tool_result', tool_use_id: toolMessage.toolCallId ?? '', content: textContent(toolMessage.content) });
+            content.push({ type: 'tool_result', tool_use_id: toolMessage.toolCallId ?? '', content: typeof toolMessage.content === 'string' ? toolMessage.content : contentBlocks(toolMessage.content) });
             index += 1;
         }
         index -= 1;
@@ -339,7 +347,7 @@ function toAnthropicMessages(messages, model) {
     return out;
 }
 function toAnthropicMessage(m, model) {
-    if (m.role === 'assistant' && m.providerState?.provider === 'anthropic' && m.providerState.model === model) {
+    if (m.role === 'assistant' && m.providerState?.provider === 'anthropic' && m.providerState.model === model && m.providerState.protocol === undefined) {
         return { role: 'assistant', content: m.providerState.content };
     }
     // Tool-role messages are handled by toAnthropicMessages' batching loop and
@@ -472,5 +480,5 @@ function readUsage(usage, cache) {
         cache.write = write;
     if (input === undefined)
         return undefined;
-    return input + (read ?? 0) + (write ?? 0);
+    return input + (cache.read ?? 0) + (cache.write ?? 0);
 }

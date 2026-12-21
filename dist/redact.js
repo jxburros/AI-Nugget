@@ -46,7 +46,7 @@ export const LABELED_SECRET_PATTERNS = [
         String.raw `(["']?)([A-Za-z0-9/+_.~-]{16,}={0,2})\3`, 'gi'),
 ];
 export function createDefaultRedactor(extraSecrets = []) {
-    const secrets = new Set([...extraSecrets].filter((value) => value.length >= 6));
+    const secrets = [...new Set(extraSecrets)].filter(Boolean).sort((a, b) => b.length - a.length);
     return {
         redact(text) {
             let output = text;
@@ -63,12 +63,16 @@ export function createDefaultRedactor(extraSecrets = []) {
 }
 export class SessionRedactor {
     secrets = new Set();
+    cached;
     addSecret(value) {
-        if (value && value.length >= 6)
+        if (value && !this.secrets.has(value)) {
             this.secrets.add(value);
+            this.cached = undefined;
+        }
     }
     redact(text) {
-        return createDefaultRedactor(this.secrets).redact(text);
+        this.cached ??= createDefaultRedactor(this.secrets);
+        return this.cached.redact(text);
     }
 }
 //# sourceMappingURL=redact.js.map

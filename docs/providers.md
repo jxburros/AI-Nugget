@@ -231,7 +231,7 @@ await handler.chat(conn, { model, messages: [{ role: 'user', content: [
 | `openaiChat` | `image_url` (bytes or URL) | `input_audio` (bytes only) | `video_url` (Kimi, Meta, Qwen extension) | `file.file_data` (bytes only) |
 | `responses` | `input_image` | — | — | `input_file` (bytes or `file_url`) |
 | `anthropic` | `image` (base64 or URL) | — | — | `document` (PDF base64/URL; `text/*` as plain text) |
-| `google` | `inlineData` bytes or `fileData` URI — all four kinds |||||
+| `google` | `inlineData` or `fileData` | `inlineData` or `fileData` | `inlineData` or `fileData` | `inlineData` or `fileData` |
 | `converse` | `image` bytes | — | `video` bytes or `s3://` | `document` bytes |
 | `ollama` | base64 `images` | — | — | — |
 
@@ -365,15 +365,33 @@ stay distinct and comparable.
 
 ## Model discovery
 
-`ProviderAdapter.listModels` is `?`-optional and `AIHandler.listModels()` falls
-back to `[]`, but all four engines implement it against the provider's real
-endpoint: `openaiChat` (`GET /models`), `ollama` (`GET /api/tags` +
-bounded-concurrency `/api/show` probes for context window/capabilities),
-`anthropic` (`GET /v1/models`), and `google` (`GET /v1beta/models`, mapping
-`inputTokenLimit` → `contextWindow`). A provider with no listing endpoint (e.g.
-`perplexity`) resolves to `[]` rather than erroring, so a model picker built on
-`listModels()` should treat an empty result as "no discovery here," not "no
-models," and keep an app-configured default ready.
+Use `await handler.listModels(connection, { signal })` to cancel a stale picker
+request. Compatible Chat and Responses profiles use the configured catalog path.
+[Anthropic](https://platform.claude.com/docs/en/api/models/list) and
+[Gemini](https://ai.google.dev/api/models) follow opaque cursors on the same
+endpoint. Repeated cursors and attempts to read beyond 100 pages fail.
+Unsupported discovery, including Converse, returns `[]`. Keep an app-configured
+default for those connections. Authentication, malformed catalog and network
+failures should be shown separately.
+
+Ollama lists installed models via `/api/tags`. Pass `details: false` to skip
+per-model `/api/show` probes. Set `includeLoaded: true` for a separate
+[running model snapshot](https://docs.ollama.com/api/ps). An omitted `loaded`
+means unknown. A model can unload after this snapshot. Use `revision` when
+available to distinguish a changed digest or catalog version.
+
+### Correlating a response
+
+`ChatResult.returnedModel` and `requestId` identify the actual model and provider
+request when available. Use the original model for policy. Treat
+`providerState` as private, including reasoning and `responseId`. Responses
+requests default to `store: false` and can replay assistant state in history.
+For [server-managed continuation](https://developers.openai.com/api/docs/guides/conversation-state),
+first confirm provider support and retention policy, then opt into
+`providerOptions: { store: true }` and pass the returned ID as
+`previous_response_id` in the next request's provider options. Supply only
+the new input and any required instructions. The handler never enables
+provider storage automatically.
 
 ### Letting an app's users pick a model
 

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { AIHandler, envKeySource } from '../../dist/index.js';
 
@@ -29,6 +30,7 @@ const allConnections = [
     id: 'local-ollama',
     label: 'Local Ollama',
     provider: 'ollama',
+    baseUrl: process.env.AI_LOCAL_BASE_URL,
     keyRef: { kind: 'none' },
     defaultModel: process.env.OLLAMA_MODEL ?? 'llama3.2',
   },
@@ -44,29 +46,32 @@ const allConnections = [
     label: 'Anthropic',
     provider: 'anthropic',
     keyRef: { kind: 'env', name: 'ANTHROPIC_API_KEY' },
-    defaultModel: process.env.ANTHROPIC_MODEL ?? 'claude-3-5-haiku-latest',
+    defaultModel: process.env.ANTHROPIC_MODEL,
   },
   {
     id: 'google',
     label: 'Google',
     provider: 'google',
     keyRef: { kind: 'env', name: 'GOOGLE_API_KEY' },
-    defaultModel: process.env.GOOGLE_MODEL ?? 'gemini-1.5-flash',
+    defaultModel: process.env.GOOGLE_MODEL,
   },
 ].filter((connection) => connection.keyRef.kind === 'none' || !!process.env[connection.keyRef.name]);
 
-const connectionCatalog = await Promise.all(
+const connectionCatalog = (await Promise.all(
   allConnections.map(async (connection) => {
-    const models = await handler.listModels(connection).catch(() => []);
+    const listed = await handler.listModels(connection, { details: false, signal: AbortSignal.timeout(10_000) }).catch(() => []);
+    const models = listed.filter(m => connection.provider !== 'google' || !m.capabilities || m.capabilities.includes('generateContent')).map(m => m.id);
+    if (!models.length && connection.defaultModel) models.push(connection.defaultModel);
+    if (!models.length) return undefined;
     return {
       id: connection.id,
       label: connection.label,
       provider: connection.provider,
-      defaultModel: connection.defaultModel,
-      models: models.length ? models.map((model) => model.id) : [connection.defaultModel],
+      defaultModel: models.includes(connection.defaultModel) ? connection.defaultModel : models[0],
+      models,
     };
   }),
-);
+)).filter(Boolean);
 
 const connectionById = new Map(allConnections.map((connection) => [connection.id, connection]));
 const catalogById = new Map(connectionCatalog.map((connection) => [connection.id, connection]));
@@ -107,7 +112,11 @@ function sanitizeMessages(messages) {
 }
 
 async function serveStatic(req, res) {
-  const requestPath = req.url === '/' ? '/index.html' : req.url;
+  const path = req.url.split('?')[0];
+  const requestPath = path === '/' ? '/index.html' : path;
+  if (!['/index.html', '/styles.css', '/app.js'].includes(requestPath)) {
+    return sendJson(res, 404, { error: 'Not found' });
+  }
   const fileUrl = new URL(`.${requestPath}`, publicDir);
 
   try {
@@ -120,7 +129,7 @@ async function serveStatic(req, res) {
   }
 }
 
-const server = createServer(async (req, res) => {
+export const server = createServer(async (req, res) => {
   if (!req.url) {
     sendJson(res, 400, { error: 'Missing URL' });
     return;
@@ -139,13 +148,20 @@ const server = createServer(async (req, res) => {
 
   if (req.method === 'POST' && req.url === '/api/chat') {
     let rawBody = '';
+    req.setEncoding('utf8');
     req.on('data', (chunk) => {
-      rawBody += chunk.toString('utf8');
+      if (res.writableEnded) return;
+      rawBody += chunk;
+      if (rawBody.length > 128_000) sendJson(res, 413, { error: 'Conversation too large.' });
     });
 
     req.on('end', async () => {
+      if (res.writableEnded || res.destroyed) return;
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
       try {
         const payload = JSON.parse(rawBody || '{}');
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return sendJson(res, 400, { error: 'Invalid chat request.' });
         const connectionId = typeof payload.connectionId === 'string' ? payload.connectionId : connectionCatalog[0]?.id;
         const model = typeof payload.model === 'string' ? payload.model : catalogById.get(connectionId)?.defaultModel;
         const forgeMode = Boolean(payload.forgeMode);
@@ -162,7 +178,11 @@ const server = createServer(async (req, res) => {
           return;
         }
 
+        if (!catalogById.get(connectionId)?.models.includes(model)) {
+          return sendJson(res, 400, { error: 'Choose a model listed for this connection.' });
+        }
         const result = await handler.chat(connection, {
+          signal: controller.signal,
           model,
           temperature: forgeMode ? 0.9 : 0.7,
           messages: [
@@ -186,8 +206,9 @@ const server = createServer(async (req, res) => {
           furnaceFact: pickRandom(furnaceFacts),
         });
       } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error';
-        sendJson(res, 500, { error: message });
+        if (res.destroyed) return;
+        if (error instanceof SyntaxError) return sendJson(res, 400, { error: 'Invalid JSON.' });
+        sendJson(res, 502, { error: 'The selected model could not complete this request.' });
       }
     });
     return;
@@ -201,6 +222,8 @@ const server = createServer(async (req, res) => {
   sendJson(res, 405, { error: 'Method not allowed' });
 });
 
-server.listen(port, () => {
-  console.log(`Steel Mill Chat listening on http://localhost:${port}`);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`Steel Mill Chat listening on http://127.0.0.1:${port}`);
+  });
+}

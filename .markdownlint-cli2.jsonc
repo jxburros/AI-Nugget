@@ -1,0 +1,10 @@
+{
+  // Keep immutable snapshots out of current authoring checks.
+  "ignores": ["**/node_modules/**", "coverage/**", "docs/archive/**", "AI Nugget Comprehensive Review & Au.md"],
+  "config": {
+    "MD013": false, // Long API signatures and compatibility tables
+    "MD024": { "siblings_only": true },
+    "MD033": { "allowed_elements": ["img"] },
+    "MD060": false // Compact tables
+  }
+}

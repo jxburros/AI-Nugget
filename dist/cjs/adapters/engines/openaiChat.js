@@ -44,13 +44,15 @@ class OpenAIChatAdapter {
         let audioData = '';
         let audioTranscript = '';
         let assistantState;
-        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
         if (req.mcpServers?.length)
             throw (0, base_js_1.mcpUnsupported)(conn.provider, 'Chat Completions');
         if (req.promptCache && !this.profile.quirks?.promptCache)
             yield (0, base_js_1.promptCacheUnsupported)(conn.provider);
         let cachedTokens;
+        let reasoningTokens;
+        let returnedModel;
+        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
             let res;
             try {
@@ -83,9 +85,15 @@ class OpenAIChatAdapter {
             const contentType = res.headers.get('content-type') ?? '';
             if (!contentType.includes('text/event-stream')) {
                 // Server ignored stream:true (or is a buffered gateway) — recover the whole body.
-                const rawText = await res.text().catch(() => '');
-                const raw = (0, base_js_1.safeParse)(rawText) ?? { text: rawText };
-                const parsed = parseOpenAiResponse(raw);
+                const raw = (0, util_js_1.asRecord)((0, base_js_1.safeParse)(await res.text()));
+                (0, base_js_1.checkFrame)(raw, conn.provider);
+                if (!raw || (!(0, util_js_1.asRecord)(Array.isArray(raw.choices) ? raw.choices[0] : undefined)?.message && typeof raw.text !== 'string')) {
+                    throw new errors_js_1.AIError('Missing chat completion', { kind: 'invalid_response', provider: conn.provider });
+                }
+                returnedModel = (0, util_js_1.asString)(raw.model);
+                reasoningTokens = (0, util_js_1.asNumber)((0, util_js_1.asRecord)((0, util_js_1.asRecord)(raw.usage)?.completion_tokens_details)?.reasoning_tokens);
+                firstTokenMs = Date.now() - started;
+                const parsed = parseOpenAiResponse(raw, req);
                 const choices = (0, util_js_1.asRecord)(raw)?.choices;
                 assistantState = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(Array.isArray(choices) ? choices[0] : undefined)?.message);
                 text = parsed.text;
@@ -108,13 +116,15 @@ class OpenAIChatAdapter {
             }
             else {
                 const partialTools = new Map();
-                for await (const line of (0, transport_js_1.sseLines)(res)) {
-                    timeout.bump();
+                for await (const line of (0, transport_js_1.sseLines)(res, timeout.bump)) {
                     const chunk = (0, base_js_1.safeParse)(line);
                     const record = (0, util_js_1.asRecord)(chunk);
                     if (!record)
                         continue;
+                    (0, base_js_1.checkFrame)(record, conn.provider);
+                    returnedModel = (0, util_js_1.asString)(record.model) ?? returnedModel;
                     const usage = (0, util_js_1.asRecord)(record.usage);
+                    reasoningTokens = (0, util_js_1.asNumber)((0, util_js_1.asRecord)(usage?.completion_tokens_details)?.reasoning_tokens) ?? reasoningTokens;
                     inputTokens = (0, util_js_1.asNumber)(usage?.prompt_tokens) ?? inputTokens;
                     outputTokens = (0, util_js_1.asNumber)(usage?.completion_tokens) ?? outputTokens;
                     cachedTokens = (0, util_js_1.asNumber)((0, util_js_1.asRecord)(usage?.prompt_tokens_details)?.cached_tokens) ?? cachedTokens;
@@ -151,14 +161,14 @@ class OpenAIChatAdapter {
                         yield { type: 'delta', text: piece };
                     }
                     const calls = Array.isArray(delta?.tool_calls) ? delta.tool_calls : [];
-                    for (const callValue of calls) {
+                    for (const [position, callValue] of calls.entries()) {
                         const call = (0, util_js_1.asRecord)(callValue);
-                        const index = (0, util_js_1.asNumber)(call?.index) ?? 0;
+                        const index = (0, util_js_1.asNumber)(call?.index) ?? position;
                         const current = partialTools.get(index) ?? { raw: '' };
                         current.id = (0, util_js_1.asString)(call?.id) ?? current.id;
                         const fn = (0, util_js_1.asRecord)(call?.function);
                         current.name = (0, util_js_1.asString)(fn?.name) ?? current.name;
-                        current.raw += (0, util_js_1.asString)(fn?.arguments) ?? '';
+                        current.raw += (0, util_js_1.asString)(fn?.arguments) ?? (fn?.arguments === undefined ? '' : JSON.stringify(fn.arguments));
                         partialTools.set(index, current);
                     }
                 }
@@ -176,11 +186,18 @@ class OpenAIChatAdapter {
                 media.push(item);
                 yield { type: 'context', kind: 'media', data: item };
             }
+            if (!sawTerminal && !text && !toolCalls.length && !media.length && !reasoningText) {
+                throw new errors_js_1.AIError('Empty chat completion stream', { kind: 'invalid_response', provider: conn.provider });
+            }
             if (!sawTerminal)
                 yield (0, base_js_1.streamAnomaly)('stream ended without a finish_reason');
             const result = makeResult(conn, req, text, toolCalls, finish, started, firstTokenMs, inputTokens, outputTokens);
             if (media.length)
                 result.media = media;
+            if (returnedModel)
+                result.returnedModel = returnedModel;
+            if (reasoningTokens !== undefined)
+                result.usage.reasoningTokens = reasoningTokens;
             if (cachedTokens !== undefined && !result.usage.estimated)
                 result.usage.cachedInputTokens = cachedTokens;
             if (this.profile.quirks?.preserveAssistantState) {
@@ -199,8 +216,8 @@ class OpenAIChatAdapter {
             timeout.done();
         }
     }
-    listModels(conn) {
-        return (0, base_js_1.listOpenModels)(conn, this.profile);
+    listModels(conn, options) {
+        return (0, base_js_1.listOpenModels)(conn, this.profile, options);
     }
     health(conn) {
         return (0, base_js_1.health)(conn, this.profile);
@@ -222,12 +239,14 @@ class OpenAIChatAdapter {
         const rows = Array.isArray(record?.data) ? record.data : [];
         // Order by the `index` each row reports, falling back to array order.
         const byIndex = rows
-            .map((row, i) => ({ index: (0, util_js_1.asNumber)((0, util_js_1.asRecord)(row)?.index) ?? i, embedding: asEmbedding((0, util_js_1.asRecord)(row)?.embedding) }))
+            .map((row, i) => ({ index: (0, util_js_1.asRecord)(row)?.index === undefined ? i : (0, util_js_1.asNumber)((0, util_js_1.asRecord)(row)?.index) ?? -1, embedding: (0, util_js_1.asRecord)(row)?.embedding }))
             .sort((a, b) => a.index - b.index);
+        if (byIndex.some((row, index) => row.index !== index))
+            throw new errors_js_1.AIError('Invalid embedding indices', { kind: 'invalid_response', provider: conn.provider });
         const usage = (0, util_js_1.asRecord)(record?.usage);
         const inputTokens = (0, util_js_1.asNumber)(usage?.prompt_tokens);
         return {
-            embeddings: byIndex.map((row) => row.embedding),
+            embeddings: (0, base_js_1.validateEmbeddings)(byIndex.map(row => row.embedding), inputs.length, conn.provider),
             model: req.model,
             usage: { inputTokens, outputTokens: 0, estimated: inputTokens === undefined },
             source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl },
@@ -236,9 +255,6 @@ class OpenAIChatAdapter {
     }
 }
 exports.OpenAIChatAdapter = OpenAIChatAdapter;
-function asEmbedding(value) {
-    return Array.isArray(value) ? value.filter((n) => typeof n === 'number') : [];
-}
 function openAiBody(req, profile, provider) {
     const body = {
         model: req.model,
@@ -302,7 +318,7 @@ function urlFor(conn, profile, req) {
         return profile.quirks.urlTemplate
             .replace('{baseUrl}', conn.baseUrl)
             .replace('{model}', encodeURIComponent(req.model))
-            .replace('{apiVersion}', apiVersion);
+            .replace('{apiVersion}', encodeURIComponent(apiVersion));
     }
     return (0, util_js_1.joinUrl)(conn.baseUrl, '/chat/completions');
 }
@@ -357,7 +373,7 @@ function imagesFrom(value) {
         .filter((url) => !!url)
         .map((url) => (0, base_js_1.mediaFromUrl)('image', url, 'image/png'));
 }
-function parseOpenAiResponse(raw) {
+function parseOpenAiResponse(raw, req) {
     const record = (0, util_js_1.asRecord)(raw);
     const usage = (0, util_js_1.asRecord)(record?.usage);
     const choice = (0, util_js_1.asRecord)(Array.isArray(record?.choices) ? record.choices[0] : undefined);
@@ -370,7 +386,7 @@ function parseOpenAiResponse(raw) {
     const audioData = (0, util_js_1.asString)(audio?.data);
     if (audioData) {
         const transcript = (0, util_js_1.asString)(audio?.transcript);
-        media.push({ type: 'audio', mimeType: 'audio/wav', dataBase64: audioData, ...(transcript ? { transcript } : {}) });
+        media.push({ type: 'audio', mimeType: audioMime(req), dataBase64: audioData, ...(transcript ? { transcript } : {}) });
     }
     return {
         text,
@@ -380,7 +396,7 @@ function parseOpenAiResponse(raw) {
         toolCalls: calls.map((value) => {
             const call = (0, util_js_1.asRecord)(value);
             const fn = (0, util_js_1.asRecord)(call?.function);
-            const rawArgs = (0, util_js_1.asString)(fn?.arguments) ?? '{}';
+            const rawArgs = (0, util_js_1.asString)(fn?.arguments) ?? JSON.stringify(fn?.arguments ?? {});
             return { id: (0, util_js_1.asString)(call?.id) ?? (0, base_js_1.randomId)(), name: (0, util_js_1.asString)(fn?.name) ?? 'unknown', raw: rawArgs, arguments: (0, base_js_1.parseArgs)(rawArgs) };
         }),
         inputTokens: (0, util_js_1.asNumber)(usage?.prompt_tokens),
@@ -403,12 +419,12 @@ function makeResult(conn, req, text, toolCalls, finish, started, firstTokenMs, i
     };
 }
 function mapFinish(finish, hasToolCalls) {
-    if (hasToolCalls || finish === 'tool_calls' || finish === 'function_call')
-        return 'tool';
     if (finish === 'length')
         return 'length';
     if (finish === 'content_filter')
         return 'content_filter';
+    if (hasToolCalls || finish === 'tool_calls' || finish === 'function_call')
+        return 'tool';
     return 'stop';
 }
 /**

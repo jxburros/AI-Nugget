@@ -1,4 +1,4 @@
-import type { CallInfo, CallRecord, ChatRequest, ChatResult, Connection, EmbedRequest, EmbedResult, GovernancePolicy, KeySource, ModelInfo, ParsedResult, Redactor, StandardSchemaV1, StreamEvent, TelemetrySink, Usage } from './types.js';
+import type { CallInfo, CallRecord, ChatRequest, ChatResult, Connection, EmbedRequest, EmbedResult, GovernancePolicy, KeySource, ListModelsOptions, ModelInfo, ParsedResult, Redactor, StandardSchemaV1, StreamEvent, TelemetrySink, Usage } from './types.js';
 export interface HandlerOptions {
     keySource: KeySource;
     /** Optional proxy/SDK transport. All engines still run inside this handler. */
@@ -52,8 +52,13 @@ export interface HandlerOptions {
 }
 /** Test seam: reset the once-per-process startup notice. */
 export declare function resetPolicyWarningForTests(): void;
+/** Runtime feature detection for hosts that must pin a transport per endpoint. */
+export declare const transportCapabilities: Readonly<{
+    connectionFetch: true;
+}>;
 export declare class AIHandler {
     private opts;
+    static readonly supportsConnectionFetch = true;
     private active;
     private queue;
     private lastStarted;
@@ -70,7 +75,6 @@ export declare class AIHandler {
      * chat/probe, `recordEmbed` for embeddings) and records the returned error.
      */
     private preflight;
-    /** Record a failed call and emit the single redacted `error` event for it. */
     /**
      * Governs and resolves provider-hosted MCP servers: each URL must pass
      * `policy.checkMcpServer` (when configured) and be `https://`, and each
@@ -79,7 +83,7 @@ export declare class AIHandler {
      */
     private resolveMcpServers;
     private failStream;
-    listModels(conn: Connection): Promise<ModelInfo[]>;
+    listModels(conn: Connection, options?: ListModelsOptions): Promise<ModelInfo[]>;
     testConnection(conn: Connection): Promise<{
         ok: boolean;
         message: string;
@@ -113,6 +117,7 @@ export declare class AIHandler {
     private acquire;
     private release;
     private retryDelay;
+    private price;
     private recordSuccess;
     private recordFailure;
     private record;

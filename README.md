@@ -2,12 +2,12 @@
 
 <img src="assets/ai-nugget-logo.png" alt="AI Nugget official logo" width="180" />
 
-**Version 0.8.0** · [What's new in 0.8.0](#whats-new-in-080) · [What's changed in 0.7.x](#whats-changed-in-07x) · [Changelog](./CHANGELOG.md) · [Upgrading](./UPGRADING.md)
+**Version 0.8.2** · [Audit and integration notes](docs/studio-audit.md) · [What's new in 0.8.0](#whats-new-in-080) · [What's changed in 0.7.x](#whats-changed-in-07x) · [Changelog](./CHANGELOG.md) · [Upgrading](./UPGRADING.md)
 
 A small, zero-dependency, isomorphic TypeScript nugget for talking to AI model
 providers through one pipeline:
 
-```
+```text
 policy → key resolution → beforeCall hook → concurrency/retry → provider adapter → redacted telemetry
 ```
 
@@ -26,6 +26,13 @@ vault: apps choose models, own prompts, store secrets, and decide policy.
 > **Before you update,** either switch your model IDs, or pin the old endpoint
 > with `baseUrl: 'https://api.perplexity.ai'` on the connection. Details in
 > [UPGRADING](./UPGRADING.md#075--080).
+
+## What's new in 0.8.2
+
+- Set a [trusted transport per connection](docs/recipes.md#env-based-connection-setup) for local servers or signed requests.
+- [Discover models](docs/providers.md#model-discovery) with cancellation, paged Anthropic and Gemini catalogs, and optional Ollama running status.
+- Apply a [model call budget](docs/agent-loop.md) and cancel pending tool approvals. A result-only consumer can now await `runAgent(options).result`.
+- Review the [upgrade checks](UPGRADING.md) for credential selection, tool execution and usage accounting before switching versions.
 
 ## What's new in 0.8.0
 
@@ -74,11 +81,7 @@ Requires Node `^20.19.0` or `>=22.12.0` ([why](./docs/distribution.md#requiremen
 npm install @jxburros/ai-nugget
 ```
 
-> **0.7.1 and 0.7.2 were never published.** npm has 0.7.0 and then 0.7.3, which
-> carries both releases' changes. If `npm install` still
-> resolves 0.7.0, the registry has not caught up yet; meanwhile pin a commit
-> (`npm install github:jxburros/AI-Nugget#<commit>`) or vendor `nugget/` — see
-> [distribution paths](./docs/distribution.md#distribution-paths).
+For a source checkout or vendored build, see [distribution paths](docs/distribution.md#distribution-paths).
 
 ```ts
 import { AIHandler, envKeySource } from '@jxburros/ai-nugget';
@@ -153,7 +156,7 @@ new AIHandler({
   with wire-boundary redaction, timeout/idle-timeout/abort merging and SSE/NDJSON
   readers (`transport.ts`), defensive JSON extraction with schema guards
   (`json.ts`), token estimation with an explicit `estimated` flag.
-- **Adapters** — four engines (`openaiChat`, `anthropic`, `google`, `ollama`)
+- **Adapters** — six engines (`openaiChat`, `responses`, `converse`, `anthropic`, `google`, `ollama`)
   with streaming, native tool-calling, JSON modes, `finishReason` mapping,
   buffered-`stream:true` fallback, reasoning-token channel, first-token latency,
   usage normalization, and truncation detection (`stream_anomaly`). Provider

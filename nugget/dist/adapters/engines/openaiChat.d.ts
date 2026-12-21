@@ -1,4 +1,4 @@
-import type { ChatRequest, ChatResult, EmbedRequest, EmbedResult, ProviderAdapter, ResolvedConnection, StreamEvent } from '../../types.js';
+import type { ListModelsOptions, ChatRequest, ChatResult, EmbedRequest, EmbedResult, ProviderAdapter, ResolvedConnection, StreamEvent } from '../../types.js';
 import type { ProviderProfile } from '../profiles.js';
 export declare class OpenAIChatAdapter implements ProviderAdapter {
     private profile;
@@ -6,7 +6,7 @@ export declare class OpenAIChatAdapter implements ProviderAdapter {
     constructor(provider: string, profile: ProviderProfile);
     chat(conn: ResolvedConnection, req: ChatRequest): Promise<ChatResult>;
     stream(conn: ResolvedConnection, req: ChatRequest): AsyncIterable<StreamEvent>;
-    listModels(conn: ResolvedConnection): Promise<import("../../types.js").ModelInfo[]>;
+    listModels(conn: ResolvedConnection, options?: ListModelsOptions): Promise<import("../../types.js").ModelInfo[]>;
     health(conn: ResolvedConnection): Promise<{
         ok: boolean;
         detail?: string;

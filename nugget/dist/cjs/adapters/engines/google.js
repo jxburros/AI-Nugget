@@ -29,6 +29,8 @@ class GoogleAdapter {
         let text = '';
         let inputTokens;
         let outputTokens;
+        let returnedModel;
+        let reasoningTokens;
         let cachedTokens;
         let finish;
         const toolCalls = [];
@@ -36,7 +38,6 @@ class GoogleAdapter {
         // The model turn exactly as streamed (text merged, signatures kept), for
         // replay: Gemini 3 rejects a function-call history without its thoughtSignature.
         const modelParts = [];
-        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
         if (req.mcpServers?.length)
             throw (0, base_js_1.mcpUnsupported)(conn.provider, 'generateContent');
@@ -52,15 +53,17 @@ class GoogleAdapter {
                 data: { reason: 'Gemini does not accept JSON response mode together with tools; the request was sent without JSON mode', provider: conn.provider },
             };
         }
+        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
             const streamUrl = `${conn.baseUrl}/v1beta/models/${encodeURIComponent(req.model)}:streamGenerateContent?alt=sse`;
             const res = await (0, transport_js_1.postResponse)(streamUrl, body(req, conn.provider), conn.headers, timeout.signal, conn.provider, conn.fetch);
             const contentType = res.headers.get('content-type') ?? '';
-            const chunks = contentType.includes('text/event-stream') ? (0, transport_js_1.sseLines)(res) : singleJsonLine(res);
+            const chunks = contentType.includes('text/event-stream') ? (0, transport_js_1.sseLines)(res, timeout.bump) : singleJsonLine(res);
             for await (const line of chunks) {
-                timeout.bump();
                 const parsed = (0, base_js_1.safeParse)(line);
                 const record = (0, util_js_1.asRecord)(parsed);
+                (0, base_js_1.checkFrame)(record, conn.provider);
+                returnedModel = (0, util_js_1.asString)(record?.modelVersion) ?? returnedModel;
                 const promptFeedback = (0, util_js_1.asRecord)(record?.promptFeedback);
                 if (!firstCandidate(record) && promptFeedback?.blockReason)
                     finish = 'SAFETY';
@@ -90,7 +93,7 @@ class GoogleAdapter {
                     const fnCall = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(part)?.functionCall);
                     if (fnCall) {
                         const call = {
-                            id: (0, base_js_1.randomId)(),
+                            id: (0, util_js_1.asString)(fnCall.id) ?? (0, base_js_1.randomId)(),
                             name: (0, util_js_1.asString)(fnCall.name) ?? 'unknown',
                             arguments: fnCall.args ?? {},
                             raw: JSON.stringify(fnCall.args ?? {}),
@@ -103,18 +106,28 @@ class GoogleAdapter {
                 const usage = (0, util_js_1.asRecord)(record?.usageMetadata);
                 inputTokens = (0, util_js_1.asNumber)(usage?.promptTokenCount) ?? inputTokens;
                 outputTokens = (0, util_js_1.asNumber)(usage?.candidatesTokenCount) ?? outputTokens;
+                reasoningTokens = (0, util_js_1.asNumber)(usage?.thoughtsTokenCount) ?? reasoningTokens;
                 cachedTokens = (0, util_js_1.asNumber)(usage?.cachedContentTokenCount) ?? cachedTokens;
             }
+            if (!finish && !modelParts.length)
+                throw new errors_js_1.AIError('Missing Gemini candidate', { kind: 'invalid_response', provider: conn.provider });
             if (!finish)
                 yield (0, base_js_1.streamAnomaly)('stream ended without a finishReason');
             const hasTools = toolCalls.length > 0;
             yield { type: 'done', result: {
                     text,
+                    ...(returnedModel ? { returnedModel } : {}),
                     ...(media.length ? { media } : {}),
                     providerState: { provider: conn.provider, model: req.model, content: [{ role: 'model', parts: modelParts }] },
                     toolCalls: hasTools ? toolCalls : undefined,
                     finishReason: mapFinish(finish, hasTools),
-                    usage: inputTokens !== undefined || outputTokens !== undefined ? { inputTokens, outputTokens, ...(cachedTokens !== undefined ? { cachedInputTokens: cachedTokens } : {}), estimated: false } : (0, tokens_js_1.estimatedUsage)((0, util_js_1.textFromMessages)(req.messages), text),
+                    usage: {
+                        ...(inputTokens !== undefined || outputTokens !== undefined
+                            ? { inputTokens, outputTokens: outputTokens === undefined ? undefined : outputTokens + (reasoningTokens ?? 0), estimated: false }
+                            : (0, tokens_js_1.estimatedUsage)((0, util_js_1.textFromMessages)(req.messages), text)),
+                        ...(cachedTokens !== undefined ? { cachedInputTokens: cachedTokens } : {}),
+                        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+                    },
                     timing: { firstTokenMs, totalMs: Date.now() - started },
                     model: req.model,
                     source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl },
@@ -127,21 +140,18 @@ class GoogleAdapter {
             timeout.done();
         }
     }
-    /**
-     * `GoogleAdapter` has no `listModels`, so without a `health` probe
-     * `AIHandler.testConnection` would report `ok: true` without ever making a
-     * network call. `/v1beta/models` is a lightweight, key-authenticated GET
-     * that gives an honest connectivity/auth check.
-     */
+    /** Probe just the first page. */
     async health(conn) {
         try {
-            await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, '/v1beta/models'), {
+            const { data } = await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, '/v1beta/models'), {
                 method: 'GET',
                 headers: conn.headers,
                 timeoutMs: Math.min(conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS, 10_000),
                 provider: conn.provider,
                 fetch: conn.fetch,
             });
+            if (!Array.isArray((0, util_js_1.asRecord)(data)?.models))
+                return { ok: false, detail: 'Invalid model catalog' };
             return { ok: true };
         }
         catch (error) {
@@ -153,30 +163,25 @@ class GoogleAdapter {
      * prefix, and maps `inputTokenLimit` → `contextWindow` and
      * `supportedGenerationMethods` → `capabilities`.
      */
-    async listModels(conn) {
-        const { data } = await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, '/v1beta/models'), {
-            method: 'GET',
-            headers: conn.headers,
-            timeoutMs: Math.min(conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS, 15_000),
-            provider: conn.provider,
-            fetch: conn.fetch,
-        });
-        const rows = Array.isArray((0, util_js_1.asRecord)(data)?.models) ? (0, util_js_1.asRecord)(data).models : [];
+    async listModels(conn, options = {}) {
         const models = [];
-        for (const value of rows) {
-            const row = (0, util_js_1.asRecord)(value);
-            const name = (0, util_js_1.asString)(row?.name);
-            if (!name)
-                continue;
-            const id = name.startsWith('models/') ? name.slice('models/'.length) : name;
-            const model = { id, source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl } };
-            const contextWindow = (0, util_js_1.asNumber)(row?.inputTokenLimit);
-            if (contextWindow !== undefined)
-                model.contextWindow = contextWindow;
-            const methods = row?.supportedGenerationMethods;
-            if (Array.isArray(methods) && methods.every((m) => typeof m === 'string'))
-                model.capabilities = methods;
-            models.push(model);
+        for await (const rows of (0, base_js_1.modelPages)(conn, '/v1beta/models', options.signal)) {
+            for (const row of rows) {
+                const name = (0, util_js_1.asString)(row.name);
+                if (!name)
+                    continue;
+                const id = name.replace(/^models\//, '');
+                const model = { id, source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl } };
+                const contextWindow = (0, util_js_1.asNumber)(row.inputTokenLimit);
+                if (contextWindow !== undefined)
+                    model.contextWindow = contextWindow;
+                const methods = row.supportedGenerationMethods;
+                if (Array.isArray(methods) && methods.every(m => typeof m === 'string'))
+                    model.capabilities = methods;
+                if (typeof row.version === 'string')
+                    model.revision = row.version;
+                models.push(model);
+            }
         }
         return models;
     }
@@ -226,10 +231,18 @@ function body(req, provider) {
 }
 function toGoogleContents(messages, model, provider) {
     const contents = [];
+    const providerIds = new Set();
     for (let index = 0; index < messages.length; index += 1) {
         const message = messages[index];
         const state = message.providerState;
         if (message.role === 'assistant' && state?.provider === provider && state.model === model && state.protocol === undefined && state.content[0]) {
+            const parts = state.content[0].parts;
+            if (Array.isArray(parts))
+                for (const part of parts) {
+                    const id = (0, util_js_1.asString)((0, util_js_1.asRecord)((0, util_js_1.asRecord)(part)?.functionCall)?.id);
+                    if (id)
+                        providerIds.add(id);
+                }
             contents.push(state.content[0]);
             continue;
         }
@@ -240,7 +253,8 @@ function toGoogleContents(messages, model, provider) {
         const parts = [];
         while (index < messages.length && messages[index]?.role === 'tool') {
             const toolMessage = messages[index];
-            parts.push({ functionResponse: { name: toolMessage.name ?? 'unknown', response: toolResponseObject(toolMessage) } });
+            const id = toolMessage.toolCallId;
+            parts.push({ functionResponse: { ...(id && providerIds.has(id) ? { id } : {}), name: toolMessage.name ?? 'unknown', response: toolResponseObject(toolMessage) } });
             index += 1;
         }
         index -= 1;
@@ -353,11 +367,9 @@ function candidateParts(record) {
     return Array.isArray(content?.parts) ? content.parts : [];
 }
 function mapFinish(finish, hasTools) {
-    if (hasTools)
-        return 'tool';
     if (finish === 'MAX_TOKENS')
         return 'length';
     if (finish === 'SAFETY' || finish === 'RECITATION' || finish === 'BLOCKLIST' || finish === 'PROHIBITED_CONTENT')
         return 'content_filter';
-    return 'stop';
+    return hasTools ? 'tool' : 'stop';
 }

@@ -37,7 +37,7 @@
 
 ## 2. Package shape
 
-```
+```text
 ai-nugget/
 ├── src/
 │   ├── types.ts          # All public types (below)
@@ -267,7 +267,7 @@ export class AIHandler {
 
 **Fixed pipeline order** (every call, both `chat` and `stream`):
 
-```
+```text
 1. policy.checkModel(provider, model)        → AIError('policy_blocked') if denied
 2. keySource.resolve(conn.keyRef)            → AIError('key_unavailable') if missing/locked/denied
 3. hooks.beforeCall(info)                    → deny short-circuits (approval seam)
@@ -504,7 +504,7 @@ export function runAgent(opts: AgentOptions): AsyncIterable<AgentEvent> & { resu
 
 **Loop mechanics** (one step = one model call, then zero or more tool executions):
 
-```
+```text
 while not done:
   1. handler.stream(connection, {messages, tools, …})   ← full pipeline applies per call:
         governance, keys, redaction, retry, telemetry — agents get it all for free

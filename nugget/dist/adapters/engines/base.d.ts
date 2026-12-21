@@ -1,7 +1,8 @@
 import { AIError } from '../../errors.js';
 import { withTimeout } from '../../transport.js';
-import type { ContentPart, MediaOutput, ModelInfo, ResolvedConnection, StreamEvent } from '../../types.js';
+import type { ListModelsOptions, ContentPart, MediaOutput, ModelInfo, ResolvedConnection, StreamEvent } from '../../types.js';
 import type { ProviderProfile } from '../profiles.js';
+export declare function checkFrame(record: Record<string, unknown> | undefined, provider: string): void;
 export declare const DEFAULT_TIMEOUT_MS = 120000;
 /**
  * Maps a raw streaming failure onto a typed {@link AIError}. A fired timeout is
@@ -18,7 +19,9 @@ export declare function streamError(error: unknown, timeout: {
  * `bump()` on each received chunk.
  */
 export declare function streamTimeout(conn: ResolvedConnection, signal?: AbortSignal): ReturnType<typeof withTimeout>;
-export declare function listOpenModels(conn: ResolvedConnection, profile: ProviderProfile): Promise<ModelInfo[]>;
+export declare function modelPages(conn: ResolvedConnection, path: string, signal?: AbortSignal): AsyncIterable<Record<string, unknown>[]>;
+export declare function validateEmbeddings(rows: unknown[], count: number, provider: string): number[][];
+export declare function listOpenModels(conn: ResolvedConnection, profile: ProviderProfile, options?: ListModelsOptions): Promise<ModelInfo[]>;
 export declare function health(conn: ResolvedConnection, profile: ProviderProfile): Promise<{
     ok: boolean;
     detail?: string;

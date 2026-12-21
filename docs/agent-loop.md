@@ -12,6 +12,23 @@ call). It streams `AgentEvent`s and resolves to an `AgentResult` with an honest
 It is **not** an agent framework: no planning, no memory, no RAG, no
 multi-agent. It consumes `messages`, calls tools, and stops.
 
+## Defaults at a glance
+
+| Setting | Default | When to change it |
+|---|---|---|
+| `tools` | Required. Pass `[]` for no tools. | An empty list emits mode `none` and skips the directive prompt. |
+| `toolMode` | `auto` | Pass discovered `modelCapabilities` containing `tools` to enable native calls on a capable local model. |
+| `budget.maxSteps` | 8 model turns | Set `budget.maxModelCalls` to a session's remaining allowance. Zero prevents a call. Transport retries do not count as extra turns. |
+| `budget.maxTokens`, `budget.deadlineMs` | Unset | Set a run limit. Per-request `maxTokens` controls one generation. |
+| `approvalMode` | `sideEffectsOnly` | Mark each side-effecting tool. Missing approval denies gated calls. Use `all` for untrusted input. |
+| `toolResult` | No truncation or framing | Set `maxChars` and `wrapUntrusted` for external data. |
+
+Consume events with `for await`, then await `run.result`. If you only need the outcome,
+`await runAgent(options).result` starts the run without an event reader. Start the
+iterator first when you want events. Treat the run as a single-consumer stream.
+An approval callback receives the run signal. Cancellation or deadline expiry
+stops the wait even if the callback never settles.
+
 ## Tool modes
 
 | Mode | Wire behavior |
@@ -20,8 +37,10 @@ multi-agent. It consumes `messages`, calls tools, and stops.
 | `promptJson` | A `{"tool","input"}` directive (or a batched `{"tools":[…]}`, or a bare array) parsed out of ordinary model text. Works with any model. History is serialized as plain text turns, not provider-native tool-call wire format. |
 | `auto` (default) | Resolves per call from `profileFor(provider).capabilities.nativeTools` — hosted providers get `native`, local runtimes and `openai-compat` get `promptJson`. |
 
-An explicit `toolMode` always wins. The resolved mode is disclosed once as a
+For a nonempty tool list, an explicit native or prompt JSON mode wins. The resolved mode is disclosed once as a
 `{ type: 'tool_mode', mode }` event, so a `promptJson` fallback is never silent.
+
+A prompt JSON command must be a complete JSON reply, optionally fenced. Examples embedded in prose do not trigger execution. The loop rejects duplicate call IDs within a turn and stops before executing incomplete tool turns.
 
 In `promptJson` mode a directive-looking fragment is withheld from `delta`
 events while it is being parsed, so a tool request never leaks into the visible
@@ -97,8 +116,7 @@ treats it as data rather than instructions. **Both are off by default** — see
 
 A tool returning a structured `{ ok: false, … }` is surfaced as
 `tool_result` with `isError: true`: a recoverable error the model should react
-to, not a run-ending failure. A thrown error becomes a `tool_error` fed back the
-same way.
+to, not a run-ending failure. A thrown error also produces a `tool_result` with `isError: true`.
 
 ## Argument validation
 
@@ -122,8 +140,7 @@ const weather = defineTool({
 `chatParsed` uses the same conversion: with no `responseFormat` set, a schema
 that implements Standard JSON Schema becomes the request's JSON schema.
 
-Without `input`, `validateToolArgs` is intentionally light — object-ness, `required`, top-level
-`properties[key].type`. It is **not** a security boundary. Re-validate inside
+Without `input`, `validateToolArgs` checks an object, required own fields, top-level property types, scalar property enums and `additionalProperties: false`. It is **not** a security boundary. Re-validate inside
 every `execute()`; see the
 [secure-tool recipe](./security.md#tool-argument-validation-is-a-filter-not-a-boundary).
 
@@ -132,6 +149,5 @@ every `execute()`; see the
 - `examples/agent-prompt-json.mjs` — `promptJson` against a local model
 - `examples/agent-native-tools.mjs` — `auto` resolving to native tool-calling
 - `examples/agent-approval-gate.mjs` — allow / deny / rewrite
-
 
 `AgentOptions.reasoningEffort` is forwarded to every turn — see `docs/providers.md`, "Reasoning effort".

@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.parseRateLimitHeaders = parseRateLimitHeaders;
 exports.retryDelayFromHeaders = retryDelayFromHeaders;
+exports.redactRateLimit = redactRateLimit;
 /**
  * Normalizes provider rate-limit response headers into {@link RateLimitInfo}:
  * the IETF `RateLimit` / `RateLimit-Policy` structured fields
@@ -142,4 +143,17 @@ function timestamp(value) {
         return undefined;
     const time = Date.parse(value);
     return Number.isNaN(time) ? undefined : Math.max(0, time - Date.now());
+}
+/** Policy labels and units are arbitrary provider strings and can echo credentials. */
+function redactRateLimit(info, redact) {
+    if (!info?.policies)
+        return info;
+    return {
+        ...info,
+        policies: info.policies.map(policy => ({
+            ...policy,
+            name: redact(policy.name),
+            ...(policy.unit ? { unit: redact(policy.unit) } : {}),
+        })),
+    };
 }

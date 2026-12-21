@@ -30,6 +30,9 @@ const loadingLines = [
 
 let catalog = [];
 let conversation = [];
+let pending;
+const submitButton = chatForm.querySelector('button[type="submit"]');
+submitButton.disabled = true;
 
 function setStatus(text) {
   statusLine.textContent = text;
@@ -101,9 +104,14 @@ async function bootstrap() {
 
   refreshModels();
   renderWelcome();
+  submitButton.disabled = false;
 }
 
-connectionSelect.addEventListener('change', refreshModels);
+connectionSelect.addEventListener('change', () => {
+  // Keep previous messages on the provider the user originally chose.
+  resetConversation();
+  refreshModels();
+});
 
 sparkButton.addEventListener('click', () => {
   const prompt = sparkPrompts[Math.floor(Math.random() * sparkPrompts.length)];
@@ -113,13 +121,18 @@ sparkButton.addEventListener('click', () => {
   setStatus('Spark prompt loaded. Fresh stock on the table.');
 });
 
-clearButton.addEventListener('click', () => {
+clearButton.addEventListener('click', resetConversation);
+
+function resetConversation() {
+  pending?.abort();
+  pending = undefined;
+  submitButton.disabled = !catalog.length;
   conversation = [];
   renderWelcome();
   messageInput.value = '';
   updateHeatMeter(10);
   setStatus('Conversation deck cleared.');
-});
+}
 
 messageInput.addEventListener('input', () => {
   updateHeatMeter(messageInput.value.length);
@@ -129,7 +142,10 @@ chatForm.addEventListener('submit', async (event) => {
   event.preventDefault();
 
   const content = messageInput.value.trim();
-  if (!content) return;
+  if (!content || pending || !catalog.length) return;
+  const controller = new AbortController();
+  pending = controller;
+  submitButton.disabled = true;
 
   conversation.push({ role: 'user', content });
   addMessage('user', content);
@@ -142,6 +158,7 @@ chatForm.addEventListener('submit', async (event) => {
   try {
     const response = await fetch('/api/chat', {
       method: 'POST',
+      signal: controller.signal,
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         connectionId: connectionSelect.value,
@@ -152,6 +169,7 @@ chatForm.addEventListener('submit', async (event) => {
     });
 
     const payload = await response.json();
+    if (controller.signal.aborted) return;
     if (!response.ok) {
       throw new Error(payload.error || 'Chat request failed.');
     }
@@ -162,9 +180,15 @@ chatForm.addEventListener('submit', async (event) => {
     packageVersionEl.textContent = `v${payload.packageVersion}`;
     setStatus(`Reply forged in ${payload.timing.totalMs} ms via ${payload.source.provider}.`);
   } catch (error) {
+    if (controller.signal.aborted) return;
     const message = error instanceof Error ? error.message : 'Unknown error';
     addMessage('assistant', `The line jammed: ${message}`);
     setStatus('Maintenance requested at the chat conveyor.');
+  } finally {
+    if (pending === controller) {
+      pending = undefined;
+      submitButton.disabled = false;
+    }
   }
 });
 

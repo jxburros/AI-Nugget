@@ -203,6 +203,11 @@ levels:
     description: Run the repository-defined types check.
     tools: [node, npm]
     commands:
+      - id: lint
+        run: npm run lint
+        required: true
+        success: {exit_code: 0}
+        failure: {exit_code_not: 0}
       - id: types
         run: npm run typecheck
         required: true

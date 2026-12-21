@@ -1,6 +1,5 @@
 import { profileFor } from '../adapters/profiles.js';
 import { AIError } from '../errors.js';
-import { extractJson } from '../json.js';
 import { mergeUsage } from '../tokens.js';
 import type { AIHandler } from '../handler.js';
 import type { AIErrorKind, ProviderState, ChatMessage, ChatRequest, Connection, ReasoningEffort, StreamEvent, ToolCall, Usage } from '../types.js';
@@ -47,6 +46,8 @@ export interface AgentOptions {
   mcpServers?: ChatRequest['mcpServers'];
   budget?: {
     maxSteps?: number;
+    /** Remaining logical model calls across a host-managed session. Excludes transport retries. */
+    maxModelCalls?: number;
     maxTokens?: number;
     deadlineMs?: number;
   };
@@ -74,6 +75,7 @@ export type ApprovalGate = (req: {
   call: ToolCall;
   tool: ToolSpec;
   step: number;
+  signal?: AbortSignal;
 }) => Promise<'allow' | 'deny' | { modifiedArguments: unknown }>;
 
 export type AgentEvent =
@@ -81,7 +83,7 @@ export type AgentEvent =
   | { type: 'step_start'; step: number }
   // Discloses which tool-calling protocol this run resolved to, so a
   // `promptJson` fallback is visible rather than silent.
-  | { type: 'tool_mode'; mode: 'native' | 'promptJson' }
+  | { type: 'tool_mode'; mode: 'native' | 'promptJson' | 'none' }
   | { type: 'tool_start'; step: number; call: ToolCall }
   | { type: 'tool_result'; step: number; call: ToolCall; result: unknown; isError: boolean }
   | { type: 'tool_denied'; step: number; call: ToolCall; reason: string }
@@ -106,12 +108,29 @@ export function runAgent(opts: AgentOptions): AsyncIterable<AgentEvent> & { resu
     resolveResult = resolve;
   });
   const iterable = run(opts, resolveResult);
-  return Object.assign(iterable, { result });
+  let consuming = false;
+  return {
+    [Symbol.asyncIterator]() {
+      consuming = true;
+      return iterable[Symbol.asyncIterator]();
+    },
+    get result() {
+      // A result-only consumer needs a driver too. Let a synchronous subscriber
+      // take the iterator first, without buffering events or running twice.
+      if (!consuming) queueMicrotask(() => {
+        if (consuming) return;
+        consuming = true;
+        void (async () => {
+          for await (const event of iterable) if (event.type === 'agent_done') break;
+        })().catch(error => resolveResult(makeResult('', opts.messages, { estimated: true }, 0, 'error', errorInfo(error))));
+      });
+      return result;
+    },
+  };
 }
 
 async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => void): AsyncIterable<AgentEvent> {
   const messages = [...opts.messages];
-  const toolMode = resolveToolMode(opts);
   const maxSteps = opts.budget?.maxSteps ?? 8;
   const agentSignal = createAgentSignal(opts.signal, opts.budget?.deadlineMs);
   let usage: Usage | undefined;
@@ -119,12 +138,11 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
   let step = 0;
   let settled = false;
 
-  // Disclose the resolved tool protocol once up front (a silent promptJson
-  // fallback was the friction behind FR‑2).
-  yield emit(opts, { type: 'tool_mode', mode: toolMode });
-
   try {
+    const toolMode = resolveToolMode(opts);
+    yield emit(opts, { type: 'tool_mode', mode: toolMode });
     while (step < maxSteps) {
+      if (step >= (opts.budget?.maxModelCalls ?? Infinity) || opts.budget?.maxTokens === 0) return yield* yieldDone('budget');
       step += 1;
       if (agentSignal.signal?.aborted) return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
       yield emit(opts, { type: 'step_start', step });
@@ -133,6 +151,7 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
       let stepText = '';
       let providerState: ProviderState | undefined;
       let streamFailure: AIError | undefined;
+      let truncated = false;
       // In promptJson mode a tool directive must not leak into the visible
       // stream, so directive-looking text is withheld from `delta` events (still
       // accumulated in `stepText` for parsing). Prose streams normally.
@@ -141,7 +160,7 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
       for await (const event of opts.handler.stream(opts.connection, {
         model: opts.model,
         messages: requestMessages,
-        tools: toolMode === 'promptJson' ? undefined : opts.tools,
+        tools: toolMode === 'native' ? opts.tools : undefined,
         temperature: opts.temperature,
         maxTokens: opts.maxTokens,
         topP: opts.topP,
@@ -161,10 +180,15 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
             continue;
           }
         }
+        if (event.type === 'context' && event.kind === 'stream_anomaly') truncated = true;
         if (event.type === 'tool_call') calls.push(event.call);
         if (event.type === 'error') streamFailure = event.error;
         if (event.type === 'done') {
           providerState = event.result.providerState;
+          stepText = event.result.text;
+          if (event.result.finishReason === 'length' || event.result.finishReason === 'content_filter') {
+            streamFailure = new AIError('Model turn stopped before completion: ' + event.result.finishReason, { kind: 'invalid_response', retryable: false });
+          }
           usage = usage ? mergeUsage(usage, event.result.usage) : event.result.usage;
           if (toolMode === 'promptJson' && calls.length === 0) calls.push(...callsFromPromptJson(stepText));
         }
@@ -181,10 +205,15 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
       // stop the loop honestly rather than looking like an empty completion.
       if (streamFailure) return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : streamFailure.kind === 'canceled' ? 'canceled' : 'error', errorInfo(streamFailure));
 
+      if (truncated && calls.length) throw new AIError('Incomplete tool turn', { kind: 'invalid_response', retryable: false });
+      if (new Set(calls.map(call => call.id)).size !== calls.length) {
+        throw new AIError('Duplicate tool call IDs in one turn', { kind: 'invalid_response', retryable: false });
+      }
       finalText = stepText;
       messages.push(toolMode === 'promptJson'
         ? { role: 'assistant', content: stepText }
         : { role: 'assistant', content: stepText, providerState, toolCalls: calls.length ? calls : undefined });
+      if (agentSignal.signal?.aborted) return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
       if (calls.length === 0) return yield* yieldDone('finished');
 
       for (const call of calls) {
@@ -199,6 +228,7 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
           yield* appendToolError(opts, messages, step, call, validation.message);
           continue;
         }
+        if (agentSignal.signal?.aborted) return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
         let args = validation.args;
         const requiresApproval = tool.sideEffects || opts.approvalMode === 'all';
         if (requiresApproval) {
@@ -206,7 +236,7 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
             yield* appendToolDenied(opts, messages, step, call, 'No approval gate configured');
             continue;
           }
-          const approval = await opts.approval({ call, tool, step });
+          const approval = await waitForApproval(opts.approval({ call, tool, step, signal: agentSignal.signal }), agentSignal.signal);
           if (agentSignal.signal?.aborted) return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
           if (approval === 'deny') {
             yield* appendToolDenied(opts, messages, step, call, 'Denied by approval gate');
@@ -222,6 +252,7 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
           }
         }
         yield emit(opts, { type: 'tool_start', step, call });
+        if (agentSignal.signal?.aborted) return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
         let executed: { ok: true; result: unknown } | { ok: false; message: string };
         try {
           const result = await tool.execute(args, {
@@ -256,7 +287,8 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
       }
 
       const totalTokens = (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
-      if (opts.budget?.maxTokens && totalTokens > opts.budget.maxTokens) return yield* yieldDone('budget');
+      if (agentSignal.signal?.aborted) return yield* yieldDone(agentSignal.timedOut() ? 'deadline' : 'canceled');
+      if (opts.budget?.maxTokens !== undefined && totalTokens >= opts.budget.maxTokens) return yield* yieldDone('budget');
       await sleep(0, agentSignal.signal);
     }
     return yield* yieldDone('max_steps');
@@ -282,6 +314,18 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
   }
 }
 
+async function waitForApproval(pending: ReturnType<ApprovalGate>, signal?: AbortSignal) {
+  if (!signal) return pending;
+  let cancel!: () => void;
+  try {
+    return await Promise.race([pending, new Promise<never>((_, reject) => {
+      cancel = () => reject(new AIError('Approval canceled', { kind: 'canceled' }));
+      if (signal.aborted) cancel();
+      else signal.addEventListener('abort', cancel, { once: true });
+    })]);
+  } finally { signal.removeEventListener('abort', cancel); }
+}
+
 function emit<T extends AgentEvent>(opts: AgentOptions, event: T): T {
   opts.onEvent?.(event);
   return event;
@@ -302,11 +346,12 @@ function errorInfo(error: unknown): { kind: AIErrorKind; message: string } {
  */
 function formatToolResult(serialized: string, opts: AgentOptions['toolResult']): string {
   let out = serialized;
-  const max = opts?.maxChars;
+  const max = opts?.maxChars === undefined ? undefined : Math.max(0, Math.floor(opts.maxChars));
   if (max !== undefined && out.length > max) {
     out = `${out.slice(0, max)}\n…[truncated ${out.length - max} chars]`;
   }
   if (opts?.wrapUntrusted) {
+    out = out.replace(/</g, '\\u003c');
     out = `<untrusted_tool_output>\n${out}\n</untrusted_tool_output>`;
   }
   return out;
@@ -353,16 +398,17 @@ class PromptJsonDeltaFilter {
 
 function* appendToolError(opts: AgentOptions, messages: ChatMessage[], step: number, call: ToolCall, message: string): Generator<AgentEvent> {
   const result = { error: message };
-  messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify(result) });
+  messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: formatToolResult(JSON.stringify(result), opts.toolResult) });
   yield emit(opts, { type: 'tool_result', step, call, result, isError: true });
 }
 
 function* appendToolDenied(opts: AgentOptions, messages: ChatMessage[], step: number, call: ToolCall, reason: string): Generator<AgentEvent> {
-  messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: JSON.stringify({ denied: true, reason }) });
+  messages.push({ role: 'tool', toolCallId: call.id, name: call.name, content: formatToolResult(JSON.stringify({ denied: true, reason }), opts.toolResult) });
   yield emit(opts, { type: 'tool_denied', step, call, reason });
 }
 
-function resolveToolMode(opts: AgentOptions): 'native' | 'promptJson' {
+function resolveToolMode(opts: AgentOptions): 'native' | 'promptJson' | 'none' {
+  if (!opts.tools.length) return 'none';
   const mode = opts.toolMode ?? 'auto';
   if (mode !== 'auto') return mode;
   // A model that actually advertises tool support gets native tool-calling even
@@ -395,7 +441,7 @@ function toPromptJsonMessage(message: ChatMessage): ChatMessage {
   }
   return {
     role: message.role,
-    content: textContent(message.content),
+    content: message.content,
   };
 }
 
@@ -405,8 +451,12 @@ function toPromptJsonMessage(message: ChatMessage): ChatMessage {
  * of directives, so a promptJson-mode model can request several tools per turn
  * just like native tool-calling can. Malformed entries are skipped, not thrown.
  */
-function callsFromPromptJson(text: string): ToolCall[] {
-  const value = extractJson(text);
+export function callsFromPromptJson(text: string): ToolCall[] {
+  // Never interpret an example embedded in prose or a truncated batch as a command.
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)```$/i.exec(trimmed);
+  let value: unknown;
+  try { value = JSON.parse(fenced?.[1] ?? trimmed); } catch { return []; }
   if (!value || typeof value !== 'object') return [];
   const entries: unknown[] = Array.isArray(value)
     ? value
@@ -417,12 +467,12 @@ function callsFromPromptJson(text: string): ToolCall[] {
   for (const entry of entries) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const record = entry as Record<string, unknown>;
-    if (typeof record.tool !== 'string') continue;
+    const name = record.tool ?? (Object.hasOwn(record, 'input') || Object.hasOwn(record, 'arguments') ? record.name : undefined);
+    if (typeof name !== 'string' || !name) continue;
+    const input = Object.hasOwn(record, 'input') ? record.input : Object.hasOwn(record, 'arguments') ? record.arguments : {};
     calls.push({
-      id: randomId(),
-      name: record.tool,
-      arguments: record.input && typeof record.input === 'object' ? record.input : {},
-      raw: JSON.stringify(record.input ?? {}),
+      id: randomId(), name, arguments: input,
+      raw: JSON.stringify(input),
     });
   }
   return calls;

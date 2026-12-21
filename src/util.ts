@@ -126,10 +126,10 @@ export const REASONING_BUDGET_TOKENS: Record<'none' | 'minimal' | 'low' | 'mediu
  * Internal field carrying a handler-resolved MCP token to an engine. Not part
  * of the public contract: callers supply `McpServer.authorization` (a KeyRef).
  */
-export const MCP_TOKEN = '__resolvedAuthorization';
+export const MCP_TOKEN = Symbol('resolved MCP authorization');
 
 /** The handler-resolved token for a provider-hosted MCP server, if any. */
 export function mcpToken(server: object): string | undefined {
-  const value = (server as Record<string, unknown>)[MCP_TOKEN];
+  const value = (server as Record<symbol, unknown>)[MCP_TOKEN];
   return typeof value === 'string' ? value : undefined;
 }

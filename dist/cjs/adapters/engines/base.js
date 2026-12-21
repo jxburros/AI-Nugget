@@ -1,8 +1,11 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DEFAULT_TIMEOUT_MS = void 0;
+exports.checkFrame = checkFrame;
 exports.streamError = streamError;
 exports.streamTimeout = streamTimeout;
+exports.modelPages = modelPages;
+exports.validateEmbeddings = validateEmbeddings;
 exports.listOpenModels = listOpenModels;
 exports.health = health;
 exports.parseArgs = parseArgs;
@@ -20,6 +23,23 @@ exports.mcpUnsupported = mcpUnsupported;
 const errors_js_1 = require("../../errors.js");
 const transport_js_1 = require("../../transport.js");
 const util_js_1 = require("../../util.js");
+// Several gateways return a normal HTTP 200 and put the error inside a frame.
+function checkFrame(record, provider) {
+    if (!record?.error)
+        return;
+    const error = (0, util_js_1.asRecord)(record.error);
+    const code = error?.code ?? record.status;
+    const body = JSON.stringify(record.error);
+    if (typeof code === 'number' && code >= 400 && code <= 599)
+        throw (0, errors_js_1.classify)(code, body, provider);
+    if (code === 'rate_limit_exceeded')
+        throw (0, errors_js_1.classify)(429, body, provider);
+    if (code === 'context_length_exceeded')
+        throw (0, errors_js_1.classify)(400, body, provider);
+    const message = (0, util_js_1.asString)(error?.message) ?? (0, util_js_1.asString)(record.error) ?? 'Provider returned an error';
+    const kind = /model .+not found/i.test(message) ? 'not_found' : 'invalid_response';
+    throw new errors_js_1.AIError(message, { kind, retryable: false, provider });
+}
 exports.DEFAULT_TIMEOUT_MS = 120_000;
 /**
  * Maps a raw streaming failure onto a typed {@link AIError}. A fired timeout is
@@ -30,6 +50,8 @@ exports.DEFAULT_TIMEOUT_MS = 120_000;
 function streamError(error, timeout, provider) {
     if (timeout.timedOut())
         return new errors_js_1.AIError('Request timed out', { kind: 'timeout', provider });
+    if (error instanceof SyntaxError)
+        return new errors_js_1.AIError('Malformed provider JSON', { kind: 'invalid_response', provider });
     return (0, errors_js_1.fromUnknown)(error, provider);
 }
 /**
@@ -40,18 +62,54 @@ function streamError(error, timeout, provider) {
 function streamTimeout(conn, signal) {
     return (0, transport_js_1.withTimeout)(conn.timeoutMs ?? exports.DEFAULT_TIMEOUT_MS, signal, conn.idleTimeoutMs);
 }
-async function listOpenModels(conn, profile) {
+// Only forward opaque cursors to the same catalog URL. Never follow a provider-supplied URL.
+async function* modelPages(conn, path, signal) {
+    const url = (0, util_js_1.joinUrl)(conn.baseUrl, path);
+    const seen = new Set();
+    let query = '';
+    for (;;) {
+        const { data } = await (0, transport_js_1.fetchJson)(url + query, {
+            method: 'GET', headers: conn.headers, provider: conn.provider, fetch: conn.fetch,
+            signal, timeoutMs: Math.min(conn.timeoutMs ?? exports.DEFAULT_TIMEOUT_MS, 15_000),
+        });
+        const page = (0, util_js_1.asRecord)(data);
+        const google = conn.provider === 'google';
+        const rows = google ? page?.models : page?.data;
+        if (!Array.isArray(rows))
+            throw new errors_js_1.AIError('Invalid model catalog', { kind: 'invalid_response', provider: conn.provider });
+        yield rows.map(util_js_1.asRecord).filter((row) => !!row);
+        if (google ? !page?.nextPageToken : !page?.has_more)
+            return;
+        const cursor = (0, util_js_1.asString)(google ? page?.nextPageToken : page?.last_id);
+        if (!cursor || seen.has(cursor) || seen.size >= 99) {
+            throw new errors_js_1.AIError('Invalid or excessive model pagination', { kind: 'invalid_response', provider: conn.provider });
+        }
+        seen.add(cursor);
+        query = '?' + (google ? 'pageToken' : 'after_id') + '=' + encodeURIComponent(cursor);
+    }
+}
+function validateEmbeddings(rows, count, provider) {
+    const size = Array.isArray(rows[0]) ? rows[0].length : 0;
+    if (!size || rows.length !== count || rows.some(row => !Array.isArray(row) || row.length !== size || !row.every(Number.isFinite))) {
+        throw new errors_js_1.AIError('Invalid or incomplete embedding batch', { kind: 'invalid_response', provider });
+    }
+    return rows;
+}
+async function listOpenModels(conn, profile, options) {
     if (!profile.listModelsPath)
         return [];
     const { data } = await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, profile.listModelsPath), {
         method: 'GET',
         headers: conn.headers,
-        timeoutMs: conn.timeoutMs ?? exports.DEFAULT_TIMEOUT_MS,
+        timeoutMs: Math.min(conn.timeoutMs ?? exports.DEFAULT_TIMEOUT_MS, 15_000),
+        signal: options?.signal,
         provider: conn.provider,
         fetch: conn.fetch,
     });
     const record = (0, util_js_1.asRecord)(data);
-    const items = Array.isArray(record?.data) ? record.data : Array.isArray(record?.models) ? record.models : [];
+    const items = Array.isArray(record?.data) ? record.data : record?.models;
+    if (!Array.isArray(items))
+        throw new errors_js_1.AIError('Invalid model catalog', { kind: 'invalid_response', provider: conn.provider });
     const models = [];
     for (const item of items) {
         const row = (0, util_js_1.asRecord)(item);
@@ -74,11 +132,13 @@ async function listOpenModels(conn, profile) {
 }
 async function health(conn, profile) {
     const path = profile.healthPath ?? profile.listModelsPath;
-    if (!path && profile.quirks?.unsupportedProbe)
-        return { ok: false, detail: 'This endpoint has no lightweight health probe; validate with an explicit model call.' };
     if (!path)
-        return { ok: true };
+        return { ok: false, detail: 'This endpoint has no lightweight health probe; validate with an explicit model call.' };
     try {
+        if (!profile.healthPath) {
+            await listOpenModels({ ...conn, timeoutMs: Math.min(conn.timeoutMs ?? exports.DEFAULT_TIMEOUT_MS, 10_000) }, profile);
+            return { ok: true };
+        }
         await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, path), {
             method: 'GET',
             headers: conn.headers,

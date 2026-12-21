@@ -29,26 +29,31 @@ class OllamaAdapter {
         const started = Date.now();
         let firstTokenMs = null;
         let text = '';
+        let thinkingText = '';
         let inputTokens;
         let outputTokens;
+        let returnedModel;
         let doneReason;
         let sawTerminal = false;
         const toolCalls = [];
-        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
         if (req.mcpServers?.length)
             throw (0, base_js_1.mcpUnsupported)(conn.provider, 'chat');
         if (req.promptCache)
             yield (0, base_js_1.promptCacheUnsupported)(conn.provider);
+        const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
             const res = await (0, transport_js_1.postResponse)((0, util_js_1.joinUrl)(conn.baseUrl, '/api/chat'), body(req), conn.headers, timeout.signal, conn.provider, conn.fetch);
-            for await (const value of (0, transport_js_1.ndjsonLines)(res)) {
-                timeout.bump();
+            for await (const value of (0, transport_js_1.ndjsonLines)(res, timeout.bump)) {
                 const record = (0, util_js_1.asRecord)(value);
+                (0, base_js_1.checkFrame)(record, conn.provider);
+                returnedModel = (0, util_js_1.asString)(record?.model) ?? returnedModel;
                 const message = (0, util_js_1.asRecord)(record?.message);
                 const thinking = (0, util_js_1.asString)(message?.thinking);
-                if (thinking)
+                if (thinking) {
+                    thinkingText += thinking;
                     yield { type: 'reasoning', text: thinking };
+                }
                 const piece = (0, util_js_1.asString)(message?.content);
                 if (piece) {
                     if (firstTokenMs === null)
@@ -66,7 +71,7 @@ class OllamaAdapter {
                     const fn = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(callValue)?.function);
                     const args = fn?.arguments ?? {};
                     const toolCall = {
-                        id: (0, base_js_1.randomId)(),
+                        id: (0, util_js_1.asString)((0, util_js_1.asRecord)(callValue)?.id) ?? (0, base_js_1.randomId)(),
                         name: (0, util_js_1.asString)(fn?.name) ?? 'unknown',
                         // Ollama itself sends a native object, but llama.cpp-style backends
                         // behind the same protocol send a JSON *string* — coerce either into
@@ -78,13 +83,19 @@ class OllamaAdapter {
                     yield { type: 'tool_call', call: toolCall };
                 }
             }
+            if (!sawTerminal && !text && !toolCalls.length)
+                throw new errors_js_1.AIError('Empty Ollama chat stream', { kind: 'invalid_response', provider: conn.provider });
             if (!sawTerminal)
                 yield (0, base_js_1.streamAnomaly)('NDJSON stream ended without a done record');
             const hasTools = toolCalls.length > 0;
             yield { type: 'done', result: {
                     text,
                     toolCalls: hasTools ? toolCalls : undefined,
-                    finishReason: hasTools ? 'tool' : doneReason === 'length' ? 'length' : 'stop',
+                    ...(thinkingText && hasTools ? { providerState: {
+                            provider: conn.provider, model: req.model, content: [{ thinking: thinkingText }],
+                        } } : {}),
+                    ...(returnedModel ? { returnedModel } : {}),
+                    finishReason: doneReason === 'length' ? 'length' : hasTools ? 'tool' : 'stop',
                     usage: inputTokens !== undefined || outputTokens !== undefined ? { inputTokens, outputTokens, estimated: false } : (0, tokens_js_1.estimatedUsage)((0, util_js_1.textFromMessages)(req.messages), text),
                     timing: { firstTokenMs, totalMs: Date.now() - started },
                     model: req.model,
@@ -98,22 +109,57 @@ class OllamaAdapter {
             timeout.done();
         }
     }
-    async listModels(conn) {
+    async health(conn) {
+        await this.listModels({ ...conn, timeoutMs: Math.min(conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS, 10_000) }, { details: false });
+        return { ok: true };
+    }
+    async listModels(conn, options = {}) {
         const { data } = await (0, transport_js_1.fetchJson)(`${conn.baseUrl}/api/tags`, {
             method: 'GET',
+            signal: options.signal,
             headers: conn.headers,
             timeoutMs: conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS,
             provider: conn.provider,
             fetch: conn.fetch,
         });
-        const models = Array.isArray((0, util_js_1.asRecord)(data)?.models) ? (0, util_js_1.asRecord)(data).models : [];
-        const ids = models.map((model) => (0, util_js_1.asString)((0, util_js_1.asRecord)(model)?.name) ?? (0, util_js_1.asString)((0, util_js_1.asRecord)(model)?.model) ?? '').filter(Boolean);
+        const models = (0, util_js_1.asRecord)(data)?.models;
+        if (!Array.isArray(models))
+            throw new errors_js_1.AIError('Invalid Ollama catalog', { kind: 'invalid_response', provider: conn.provider });
+        const name = (row) => (0, util_js_1.asString)((0, util_js_1.asRecord)(row)?.name) ?? (0, util_js_1.asString)((0, util_js_1.asRecord)(row)?.model) ?? '';
+        let loaded;
+        if (options.includeLoaded) {
+            try {
+                const snapshot = await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, '/api/ps'), {
+                    headers: conn.headers, signal: options.signal, provider: conn.provider, fetch: conn.fetch,
+                    timeoutMs: Math.min(conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS, 10_000),
+                });
+                const running = (0, util_js_1.asRecord)(snapshot.data)?.models;
+                if (Array.isArray(running) && running.every(name))
+                    loaded = new Set(running.map(name));
+            }
+            catch (error) {
+                if (options.signal?.aborted)
+                    throw error;
+            }
+        }
         // Probe /api/show per model for context window + capabilities (best effort),
         // with bounded concurrency so a large model list resolves quickly without
         // opening an unbounded number of sockets against a local daemon.
-        return (0, util_js_1.mapWithConcurrency)(ids, SHOW_CONCURRENCY, async (id) => {
+        return (0, util_js_1.mapWithConcurrency)(models.filter(name), SHOW_CONCURRENCY, async (row) => {
+            const id = name(row);
             const info = { id, source: { provider: conn.provider, connectionId: conn.id, baseUrl: conn.baseUrl } };
-            const probed = await this.showModel(conn, id).catch(() => undefined);
+            const digest = (0, util_js_1.asString)((0, util_js_1.asRecord)(row)?.digest);
+            if (digest)
+                info.revision = digest;
+            if (loaded)
+                info.loaded = loaded.has(id);
+            if (options.details === false)
+                return info;
+            const probed = await this.showModel(conn, id, options.signal).catch(error => {
+                if (options.signal?.aborted)
+                    throw error;
+                return undefined;
+            });
             if (probed?.contextWindow !== undefined)
                 info.contextWindow = probed.contextWindow;
             if (probed?.capabilities)
@@ -126,6 +172,7 @@ class OllamaAdapter {
         const { data } = await (0, transport_js_1.fetchJson)((0, util_js_1.joinUrl)(conn.baseUrl, '/api/embed'), {
             method: 'POST',
             headers: { 'content-type': 'application/json', ...conn.headers },
+            signal: req.signal,
             body: JSON.stringify((0, util_js_1.applyProviderOptions)({ model: req.model, input: inputs }, req.providerOptions)),
             timeoutMs: conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS,
             provider: conn.provider,
@@ -133,7 +180,7 @@ class OllamaAdapter {
         });
         const record = (0, util_js_1.asRecord)(data);
         const rows = Array.isArray(record?.embeddings) ? record.embeddings : [];
-        const embeddings = rows.map((row) => (Array.isArray(row) ? row.filter((n) => typeof n === 'number') : []));
+        const embeddings = (0, base_js_1.validateEmbeddings)(rows, inputs.length, conn.provider);
         const inputTokens = (0, util_js_1.asNumber)(record?.prompt_eval_count);
         return {
             embeddings,
@@ -143,10 +190,11 @@ class OllamaAdapter {
             raw: data,
         };
     }
-    async showModel(conn, model) {
+    async showModel(conn, model, signal) {
         const { data } = await (0, transport_js_1.fetchJson)(`${conn.baseUrl}/api/show`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', ...conn.headers },
+            signal,
             body: JSON.stringify({ model }),
             timeoutMs: Math.min(conn.timeoutMs ?? base_js_1.DEFAULT_TIMEOUT_MS, 15_000),
             provider: conn.provider,
@@ -177,7 +225,7 @@ exports.OllamaAdapter = OllamaAdapter;
 function body(req) {
     const base = {
         model: req.model,
-        messages: req.messages.map(toOllamaMessage),
+        messages: req.messages.map(message => toOllamaMessage(message, req.model)),
         stream: true,
         options: { temperature: req.temperature, num_predict: req.maxTokens, top_p: req.topP, stop: req.stopSequences },
         format: req.responseFormat?.type === 'json' ? (req.responseFormat.schema ?? 'json') : undefined,
@@ -195,7 +243,7 @@ function body(req) {
     // replacing them.
     return (0, util_js_1.applyProviderOptions)(base, req.providerOptions, ['options']);
 }
-function toOllamaMessage(m) {
+function toOllamaMessage(m, model) {
     // Ollama's chat API carries only text and base64 images; anything else fails
     // honestly instead of being dropped from the prompt.
     const other = typeof m.content === 'string' ? undefined : m.content.find((part) => part.type !== 'text' && part.type !== 'image');
@@ -215,6 +263,10 @@ function toOllamaMessage(m) {
     if (m.role === 'tool' && m.name)
         message.tool_name = m.name;
     if (m.role === 'assistant' && m.toolCalls?.length) {
+        const state = m.providerState;
+        if (state?.provider === 'ollama' && state.model === model && state.protocol === undefined) {
+            message.thinking = (0, util_js_1.asString)(state.content[0]?.thinking);
+        }
         message.tool_calls = m.toolCalls.map((call) => ({ function: { name: call.name, arguments: call.arguments ?? {} } }));
     }
     return message;

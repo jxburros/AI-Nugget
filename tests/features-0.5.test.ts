@@ -240,7 +240,7 @@ describe('agent loop 0.5 behavior', () => {
 
   it('[7] emits tool_mode and does not leak a promptJson directive into deltas', async () => {
     mockFetch(
-      ndjsonResponse([{ message: { content: '{"tool":"echo","input":{"msg":"hi"}}' } }, { prompt_eval_count: 1, eval_count: 1 }]),
+      ndjsonResponse([{ message: { content: '{"tool":"echo","input":{"msg":"hi"}}' } }, { done: true, prompt_eval_count: 1, eval_count: 1 }]),
       ndjsonResponse([{ message: { content: 'ok' } }, { prompt_eval_count: 1, eval_count: 1 }]),
     );
     const agent = runAgent({ handler: handler(), connection: ollamaConn, model: 'llama', tools: [echo], messages: [{ role: 'user', content: 'go' }], toolMode: 'promptJson' });
