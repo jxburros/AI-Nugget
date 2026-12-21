@@ -1,5 +1,17 @@
 # Upgrading
 
+## 0.8.1 → 0.8.2
+
+Check these behavior changes before deploying.
+
+- `envConnection()` derives a provider-specific key variable, such as `ANTHROPIC_API_KEY`. Key-optional runtimes default to no key. Set `AI_KEY_ENV` to the variable **name** for a custom hosted URL. This prevents an implicit OpenAI credential from following an endpoint change. See [configuration](docs/recipes.md#env-based-connection-setup) for opt-in strict checks.
+- Hosted connections with no auth source can now fail with `key_unavailable` before any network call. For intentionally anonymous endpoints set `keyRef: { kind: 'none' }`. Supply a plain HTTP(S) base URL without credentials, query parameters or fragments. Explicitly configure an unknown compatible provider with a base URL.
+- Supply `model` and `mcpServers` on the request. Attempts to override the target or inject MCP servers through `providerOptions` are rejected.
+- Handle `mode: 'none'` in exhaustive `tool_mode` event switches for empty tool lists. The input `toolMode` options are unchanged. Prompt JSON commands must occupy the whole reply, optionally in one JSON fence. Invalid arguments, incomplete tool turns and duplicate IDs cannot execute as complete calls. Review [validation and defaults](docs/agent-loop.md) for stricter checks.
+- Check cost calculation. Cached reads and writes are included in input totals, and reported reasoning tokens count toward output. Avoid billing subsets twice. Missing breakdowns remain optional.
+- Model lists may contain more entries. Unsupported catalogs return an empty list, malformed catalogs fail and an unavailable health probe cannot confirm success. Pass a signal to cancel discovery.
+- Credentials as short as a single character now receive exact-match redaction. Short or common keys can obscure unrelated diagnostic text.
+
 ## 0.7.5 → 0.8.0
 
 **Read this before updating if you use Perplexity or price Anthropic/Bedrock usage.**
@@ -47,7 +59,6 @@ in `testConnection`; validate with an explicit model call.
 Responses and Converse reject truncated terminal responses and malformed tool
 arguments. New live-smoke tool checks require actual tool execution and a clean
 finish; an unused tool or exhausted step budget no longer counts as a pass.
-
 
 ## 0.7.3 → 0.7.4
 

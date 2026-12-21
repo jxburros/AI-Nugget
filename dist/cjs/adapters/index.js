@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.profileFor = exports.PROVIDER_PROFILES = void 0;
 exports.adapterFor = adapterFor;
+const errors_js_1 = require("../errors.js");
 const anthropic_js_1 = require("./engines/anthropic.js");
 const google_js_1 = require("./engines/google.js");
 const ollama_js_1 = require("./engines/ollama.js");
@@ -21,7 +22,13 @@ function adapterFor(provider, baseUrl, protocol) {
         return new google_js_1.GoogleAdapter(provider);
     if (profile.engine === 'ollama')
         return new ollama_js_1.OllamaAdapter(provider);
-    return new openaiChat_js_1.OpenAIChatAdapter(provider, profile);
+    if (profile.engine === 'responses')
+        return new responses_js_1.ResponsesAdapter(provider, profile);
+    if (profile.engine === 'converse')
+        return new converse_js_1.ConverseAdapter(provider);
+    if (profile.engine === 'openaiChat')
+        return new openaiChat_js_1.OpenAIChatAdapter(provider, profile);
+    throw new errors_js_1.AIError('Unknown provider engine', { kind: 'invalid_request', provider });
 }
 var profiles_js_2 = require("./profiles.js");
 Object.defineProperty(exports, "PROVIDER_PROFILES", { enumerable: true, get: function () { return profiles_js_2.PROVIDER_PROFILES; } });

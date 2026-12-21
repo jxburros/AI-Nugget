@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['20', '22']
+        node: ['20', '22', '24']
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -23,10 +23,13 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: npm run lint
       - name: Typecheck + build
         run: npm run build
       - name: Contract tests (Node)
         run: npm test
+      - name: Exercise demo against local fixture
+        run: node examples/steel-chat/verify.mjs
       - name: Vendorable nugget build
         run: npm run build:nugget
 

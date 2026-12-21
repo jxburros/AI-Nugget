@@ -29,6 +29,21 @@ from client input this way either, same as the manual pattern it replaces. Pass
 `defaultProvider`/`defaultModel`/`defaultKeyEnv` to override the var names or
 fallbacks an app already uses.
 
+Use `envConnection({ strict: true })` to require a known provider, a model,
+any required base URL and an explicit key variable name for hosted providers.
+Explicit option defaults satisfy these checks. The key source checks the actual
+secret at call time. Without strict mode, the provider and model default to
+`openai` and `gpt-4o-mini`. A different hosted provider uses its own uppercased
+name with hyphens converted to underscores and the suffix `_API_KEY`.
+For a custom hosted endpoint, specify `AI_KEY_ENV` or `defaultKeyEnv` explicitly.
+
+For pinned local TLS or a scoped proxy, set `connection.fetch` to a trusted
+host function. It takes precedence over the handler's `fetch`, then global
+`fetch`, including for signed requests, probes, embeddings and retries.
+Check `transportCapabilities.connectionFetch` when supporting older releases.
+Keep destination checks, redirect decisions and certificate trust in the host.
+Never accept a connection, transport or provider options directly from a client.
+
 ## JSON output + validation
 
 Two paths, depending on whether you already own a schema library.

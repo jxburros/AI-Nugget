@@ -31,7 +31,7 @@ a fix, not a redesign, which is the useful signal about the codebase's shape.
 A zero-dependency, isomorphic TypeScript layer that puts every AI provider call
 through one governed pipeline:
 
-```
+```text
 policy → key resolution → beforeCall hook → concurrency/retry → provider adapter → redacted telemetry
 ```
 
@@ -250,7 +250,7 @@ Not urgent, in rough order of value:
 
 Run locally and in CI, all passing:
 
-```
+```text
 npm run typecheck · npm run lint · npm test (194 passed, 6 skipped)
 npm run test:browser (194 passed, headless Chromium)
 npm run build · npm run build:nugget (no dist/ or nugget/ drift)

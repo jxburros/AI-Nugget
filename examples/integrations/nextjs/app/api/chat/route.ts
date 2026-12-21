@@ -42,8 +42,13 @@ const handler = new AIHandler({
 });
 
 export async function POST(request: Request): Promise<Response> {
-  const body = (await request.json().catch(() => ({}))) as { connectionId?: string; model?: string; message?: string };
-  const entry = CONNECTIONS[body.connectionId ?? 'cloud'];
+  const body = (await request.json().catch(() => null)) as { connectionId?: string; model?: string; message?: string };
+  if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.message !== 'string' || !body.message.trim() ||
+      (body.model !== undefined && (typeof body.model !== 'string' || !body.model.trim()))) {
+    return Response.json({ error: 'invalid request' }, { status: 400 });
+  }
+  const id = body.connectionId ?? 'cloud';
+  const entry = typeof id === 'string' && Object.hasOwn(CONNECTIONS, id) && CONNECTIONS[id];
   if (!entry) return Response.json({ error: 'unknown connection' }, { status: 400 });
 
   const encoder = new TextEncoder();
@@ -60,7 +65,7 @@ export async function POST(request: Request): Promise<Response> {
           signal: request.signal,
         })) {
           if (event.type === 'delta') send('delta', { text: event.text });
-          if (event.type === 'context') send('notice', { kind: event.kind, data: event.data });
+          if (event.type === 'context') send('notice', { kind: event.kind });
           if (event.type === 'done') send('done', { usage: event.result.usage });
           if (event.type === 'error') send('error', { kind: event.error.kind, message: safeMessage(event.error.kind) });
         }
@@ -74,7 +79,7 @@ export async function POST(request: Request): Promise<Response> {
   });
 
   return new Response(stream, {
-    headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform' },
+    headers: { 'content-type': 'text/event-stream', 'x-accel-buffering': 'no', 'cache-control': 'no-cache, no-transform' },
   });
 }
 

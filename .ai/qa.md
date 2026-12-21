@@ -17,6 +17,7 @@ For every change, install from the lockfile and run:
 
 ```bash
 npm ci
+npm run lint
 npm run typecheck
 npm run build
 npm test
@@ -36,6 +37,10 @@ The browser suite requires Chromium. In CI, install it with
 locally, record that skip and rely on the required CI browser job before
 merging.
 
+Run `node examples/steel-chat/verify.mjs` after the build to check the demo with a local provider fixture.
+For edited guides run `npx --yes markdownlint-cli2@0.25.0 '**/*.md'` on Node 24.
+The repository configuration excludes archived snapshots and dependency trees.
+
 ## Invariants
 
 - Keep `dependencies` empty; development-only test tooling belongs in
@@ -50,7 +55,3 @@ merging.
 `npm run test:live` is intentionally environment-gated. Run it only with an
 explicitly configured test provider. A missing provider or API key is a skip,
 not proof that the live path passed.
-
-This repository does not require a separate style linter. TypeScript
-type-checking, deterministic tests, generated-artifact drift checks, and the
-Node/browser contract suites are the code-quality gates.

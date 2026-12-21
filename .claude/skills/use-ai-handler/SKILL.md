@@ -1,5 +1,5 @@
 ---
-name: use-ai-nugget
+name: use-ai-handler
 description: Integrate the AI Nugget into an app — install or vendor it, make chat/stream calls, resolve keys, request JSON output, and handle typed errors. Use when writing app code that calls AI model providers through this library, or when wiring up connections, key sources, policy, or telemetry.
 ---
 
@@ -8,7 +8,7 @@ description: Integrate the AI Nugget into an app — install or vendor it, make 
 `@jxburros/ai-nugget` is a small, zero-dependency, isomorphic TypeScript library
 for calling AI model providers through one pipeline:
 
-```
+```text
 policy → key resolution → beforeCall hook → concurrency/retry → provider adapter → redacted telemetry
 ```
 
@@ -20,12 +20,7 @@ model choice, prompts, secret storage, and policy.
 
 Two supported paths (see `README.md` → Distribution):
 
-1. **GitHub Packages (preferred).** Add a project `.npmrc`:
-   ```
-   @jxburros:registry=https://npm.pkg.github.com
-   //npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
-   ```
-   then `npm install @jxburros/ai-nugget`.
+1. **Public npm (preferred).** Run `npm install @jxburros/ai-nugget`. No GitHub Packages token is required.
 2. **Vendored `nugget/` (fallback).** Copy the repo's generated `nugget/` folder
    into the consuming repo. Its `VERSION.txt` carries a version + content hash so
    drift from the source of truth is detectable. Never hand-edit vendored files —

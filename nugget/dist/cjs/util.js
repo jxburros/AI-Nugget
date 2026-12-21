@@ -132,7 +132,7 @@ exports.REASONING_BUDGET_TOKENS = {
  * Internal field carrying a handler-resolved MCP token to an engine. Not part
  * of the public contract: callers supply `McpServer.authorization` (a KeyRef).
  */
-exports.MCP_TOKEN = '__resolvedAuthorization';
+exports.MCP_TOKEN = Symbol('resolved MCP authorization');
 /** The handler-resolved token for a provider-hosted MCP server, if any. */
 function mcpToken(server) {
     const value = server[exports.MCP_TOKEN];

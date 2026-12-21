@@ -91,3 +91,13 @@ describe('provider profiles', () => {
     expect(allowlistPolicy({ openai: ['*'] }).checkModel('openai', '__listModels__')).toEqual({ allowed: true });
   });
 });
+
+describe('provider routing regressions', () => {
+  it('uses explicit custom URLs for inherited object property names too', () => {
+    expect(profileFor('constructor', 'https://server.test/v1').engine).toBe('openaiChat');
+  });
+
+  it('replaces caller headers case-insensitively when applying a resolved key', () => {
+    expect(applyAuth(PROVIDER_PROFILES.openai, 'key', { Authorization: 'old' })).toEqual({ authorization: 'Bearer key' });
+  });
+});

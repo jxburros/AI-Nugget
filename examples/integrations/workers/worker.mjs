@@ -38,8 +38,13 @@ export default {
   async fetch(request, env, ctx) {
     if (request.method !== 'POST') return new Response('POST only', { status: 405 });
 
-    const body = await request.json().catch(() => ({}));
-    const entry = CONNECTIONS[body.connectionId ?? 'cloud'];
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object' || Array.isArray(body) || typeof body.message !== 'string' || !body.message.trim() ||
+      (body.model !== undefined && (typeof body.model !== 'string' || !body.model.trim()))) {
+      return Response.json({ error: 'invalid request' }, { status: 400 });
+    }
+    const id = body.connectionId ?? 'cloud';
+    const entry = typeof id === 'string' && Object.hasOwn(CONNECTIONS, id) && CONNECTIONS[id];
     if (!entry) return Response.json({ error: 'unknown connection' }, { status: 400 });
 
     const handler = new AIHandler({
@@ -70,7 +75,7 @@ export default {
       },
     });
 
-    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'x-accel-buffering': 'no', 'cache-control': 'no-cache, no-transform' } });
   },
 };
 

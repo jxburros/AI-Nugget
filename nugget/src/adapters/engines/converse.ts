@@ -16,7 +16,6 @@ export class ConverseAdapter implements ProviderAdapter {
     return { ok: false, detail: 'Converse has no lightweight health probe; validate with an explicit model call.' };
   }
   async *stream(conn: ResolvedConnection, req: ChatRequest): AsyncIterable<StreamEvent> {
-    const timeout = streamTimeout(conn, req.signal);
     const started = Date.now();
     let firstTokenMs: number | null = null;
     let stop: string | undefined;
@@ -28,6 +27,7 @@ export class ConverseAdapter implements ProviderAdapter {
     yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
     if (req.mcpServers?.length) throw mcpUnsupported(conn.provider, 'Converse');
     if (req.promptCache) yield promptCacheUnsupported(conn.provider);
+    const timeout = streamTimeout(conn, req.signal);
     try {
       const response = await postResponse(joinUrl(conn.baseUrl, `/model/${encodeURIComponent(req.model)}/${buffered ? 'converse' : 'converse-stream'}`), converseBody(conn, req), conn.headers, timeout.signal, conn.provider, conn.fetch);
       if (buffered) {

@@ -8,7 +8,7 @@ description: Integrate the AI Nugget into an app — install or vendor it, make 
 `@jxburros/ai-nugget` is a small, zero-dependency, isomorphic TypeScript library
 for calling AI model providers through one pipeline:
 
-```
+```text
 policy → key resolution → beforeCall hook → concurrency/retry → provider adapter → redacted telemetry
 ```
 

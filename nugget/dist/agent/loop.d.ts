@@ -40,6 +40,8 @@ export interface AgentOptions {
     mcpServers?: ChatRequest['mcpServers'];
     budget?: {
         maxSteps?: number;
+        /** Remaining logical model calls across a host-managed session. Excludes transport retries. */
+        maxModelCalls?: number;
         maxTokens?: number;
         deadlineMs?: number;
     };
@@ -69,6 +71,7 @@ export type ApprovalGate = (req: {
     call: ToolCall;
     tool: ToolSpec;
     step: number;
+    signal?: AbortSignal;
 }) => Promise<'allow' | 'deny' | {
     modifiedArguments: unknown;
 }>;
@@ -77,7 +80,7 @@ export type AgentEvent = StreamEvent | {
     step: number;
 } | {
     type: 'tool_mode';
-    mode: 'native' | 'promptJson';
+    mode: 'native' | 'promptJson' | 'none';
 } | {
     type: 'tool_start';
     step: number;
@@ -115,4 +118,11 @@ export interface AgentResult {
 export declare function runAgent(opts: AgentOptions): AsyncIterable<AgentEvent> & {
     result: Promise<AgentResult>;
 };
+/**
+ * Parses a promptJson tool directive into zero or more calls. Accepts the single
+ * form ({"tool","input"}), the batched form ({"tools":[...]}), and a bare array
+ * of directives, so a promptJson-mode model can request several tools per turn
+ * just like native tool-calling can. Malformed entries are skipped, not thrown.
+ */
+export declare function callsFromPromptJson(text: string): ToolCall[];
 //# sourceMappingURL=loop.d.ts.map

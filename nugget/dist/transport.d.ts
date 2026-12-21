@@ -25,7 +25,7 @@ export declare function fetchJson(url: string, init: RequestInit & {
  * thrown before the body is handed back.
  */
 export declare function postResponse(url: string, body: unknown, headers: Record<string, string>, signal: AbortSignal, provider: string, transport?: typeof fetch): Promise<Response>;
-export declare function sseLines(res: Response): AsyncIterable<string>;
-export declare function ndjsonLines(res: Response): AsyncIterable<unknown>;
-export declare function textLines(res: Response): AsyncIterable<string>;
+export declare function sseLines(res: Response, onChunk?: () => void): AsyncIterable<string>;
+export declare function ndjsonLines(res: Response, onChunk?: () => void): AsyncIterable<unknown>;
+export declare function textLines(res: Response, onChunk?: () => void): AsyncIterable<string>;
 //# sourceMappingURL=transport.d.ts.map

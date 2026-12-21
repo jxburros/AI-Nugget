@@ -1,8 +1,22 @@
-import { AIError, fromUnknown } from '../../errors.js';
+import { AIError, classify, fromUnknown } from '../../errors.js';
 import { fetchJson, withTimeout } from '../../transport.js';
-import type { ContentPart, MediaOutput, ModelInfo, ResolvedConnection, StreamEvent } from '../../types.js';
+import type { ListModelsOptions, ContentPart, MediaOutput, ModelInfo, ResolvedConnection, StreamEvent } from '../../types.js';
 import { asRecord, asString, joinUrl } from '../../util.js';
 import type { ProviderProfile } from '../profiles.js';
+
+// Several gateways return a normal HTTP 200 and put the error inside a frame.
+export function checkFrame(record: Record<string, unknown> | undefined, provider: string): void {
+  if (!record?.error) return;
+  const error = asRecord(record.error);
+  const code = error?.code ?? record.status;
+  const body = JSON.stringify(record.error);
+  if (typeof code === 'number' && code >= 400 && code <= 599) throw classify(code, body, provider);
+  if (code === 'rate_limit_exceeded') throw classify(429, body, provider);
+  if (code === 'context_length_exceeded') throw classify(400, body, provider);
+  const message = asString(error?.message) ?? asString(record.error) ?? 'Provider returned an error';
+  const kind = /model .+not found/i.test(message) ? 'not_found' : 'invalid_response';
+  throw new AIError(message, { kind, retryable: false, provider });
+}
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
 
@@ -14,6 +28,7 @@ export const DEFAULT_TIMEOUT_MS = 120_000;
  */
 export function streamError(error: unknown, timeout: { timedOut(): boolean }, provider: string): AIError {
   if (timeout.timedOut()) return new AIError('Request timed out', { kind: 'timeout', provider });
+  if (error instanceof SyntaxError) return new AIError('Malformed provider JSON', { kind: 'invalid_response', provider });
   return fromUnknown(error, provider);
 }
 
@@ -26,17 +41,53 @@ export function streamTimeout(conn: ResolvedConnection, signal?: AbortSignal): R
   return withTimeout(conn.timeoutMs ?? DEFAULT_TIMEOUT_MS, signal, conn.idleTimeoutMs);
 }
 
-export async function listOpenModels(conn: ResolvedConnection, profile: ProviderProfile): Promise<ModelInfo[]> {
+// Only forward opaque cursors to the same catalog URL. Never follow a provider-supplied URL.
+export async function* modelPages(conn: ResolvedConnection, path: string, signal?: AbortSignal): AsyncIterable<Record<string, unknown>[]> {
+  const url = joinUrl(conn.baseUrl, path);
+  const seen = new Set<string>();
+  let query = '';
+  for (;;) {
+    const { data } = await fetchJson(url + query, {
+      method: 'GET', headers: conn.headers, provider: conn.provider, fetch: conn.fetch,
+      signal, timeoutMs: Math.min(conn.timeoutMs ?? DEFAULT_TIMEOUT_MS, 15_000),
+    });
+    const page = asRecord(data);
+    const google = conn.provider === 'google';
+    const rows = google ? page?.models : page?.data;
+    if (!Array.isArray(rows)) throw new AIError('Invalid model catalog', { kind: 'invalid_response', provider: conn.provider });
+    yield rows.map(asRecord).filter((row): row is Record<string, unknown> => !!row);
+    if (google ? !page?.nextPageToken : !page?.has_more) return;
+    const cursor = asString(google ? page?.nextPageToken : page?.last_id);
+    if (!cursor || seen.has(cursor) || seen.size >= 99) {
+      throw new AIError('Invalid or excessive model pagination', { kind: 'invalid_response', provider: conn.provider });
+    }
+    seen.add(cursor);
+    query = '?' + (google ? 'pageToken' : 'after_id') + '=' + encodeURIComponent(cursor);
+  }
+}
+
+export function validateEmbeddings(rows: unknown[], count: number, provider: string): number[][] {
+  const size = Array.isArray(rows[0]) ? rows[0].length : 0;
+  if (!size || rows.length !== count || rows.some(row =>
+    !Array.isArray(row) || row.length !== size || !row.every(Number.isFinite))) {
+    throw new AIError('Invalid or incomplete embedding batch', { kind: 'invalid_response', provider });
+  }
+  return rows as number[][];
+}
+
+export async function listOpenModels(conn: ResolvedConnection, profile: ProviderProfile, options?: ListModelsOptions): Promise<ModelInfo[]> {
   if (!profile.listModelsPath) return [];
   const { data } = await fetchJson(joinUrl(conn.baseUrl, profile.listModelsPath), {
     method: 'GET',
     headers: conn.headers,
-    timeoutMs: conn.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    timeoutMs: Math.min(conn.timeoutMs ?? DEFAULT_TIMEOUT_MS, 15_000),
+    signal: options?.signal,
     provider: conn.provider,
-      fetch: conn.fetch,
+    fetch: conn.fetch,
   });
   const record = asRecord(data);
-  const items = Array.isArray(record?.data) ? record.data : Array.isArray(record?.models) ? record.models : [];
+  const items = Array.isArray(record?.data) ? record.data : record?.models;
+  if (!Array.isArray(items)) throw new AIError('Invalid model catalog', { kind: 'invalid_response', provider: conn.provider });
   const models: ModelInfo[] = [];
   for (const item of items) {
     const row = asRecord(item);
@@ -57,9 +108,12 @@ export async function listOpenModels(conn: ResolvedConnection, profile: Provider
 
 export async function health(conn: ResolvedConnection, profile: ProviderProfile): Promise<{ ok: boolean; detail?: string }> {
   const path = profile.healthPath ?? profile.listModelsPath;
-  if (!path && profile.quirks?.unsupportedProbe) return { ok: false, detail: 'This endpoint has no lightweight health probe; validate with an explicit model call.' };
-  if (!path) return { ok: true };
+  if (!path) return { ok: false, detail: 'This endpoint has no lightweight health probe; validate with an explicit model call.' };
   try {
+    if (!profile.healthPath) {
+      await listOpenModels({ ...conn, timeoutMs: Math.min(conn.timeoutMs ?? DEFAULT_TIMEOUT_MS, 10_000) }, profile);
+      return { ok: true };
+    }
     await fetchJson(joinUrl(conn.baseUrl, path), {
       method: 'GET',
       headers: conn.headers,

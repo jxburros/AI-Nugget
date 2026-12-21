@@ -14,4 +14,6 @@ export declare function parseRateLimitHeaders(headers: Headers | undefined): Rat
  * an exhausted rate-limit window.
  */
 export declare function retryDelayFromHeaders(headers: Headers | undefined, status: number, rateLimit?: RateLimitInfo): number | undefined;
+/** Policy labels and units are arbitrary provider strings and can echo credentials. */
+export declare function redactRateLimit(info: RateLimitInfo | undefined, redact: (value: string) => string): RateLimitInfo | undefined;
 //# sourceMappingURL=ratelimit.d.ts.map

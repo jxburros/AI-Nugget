@@ -1,0 +1,3 @@
+# Original synthetic repeated-hex fixture in the redaction contract test.
+f59b7250f77dc3db43c7ddd5b1dbc4fe5e38c4ff:tests/redact-patterns.test.ts:generic-api-key:60
+f59b7250f77dc3db43c7ddd5b1dbc4fe5e38c4ff:tests/redact-patterns.test.ts:generic-api-key:72

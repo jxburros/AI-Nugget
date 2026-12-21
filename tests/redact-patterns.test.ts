@@ -55,9 +55,11 @@ describe('redactor: prefixed secret formats', () => {
   });
 });
 
+const repeatedHex = '0123456789abcdef'.repeat(2);
+
 describe('redactor: unprefixed secrets behind a label', () => {
   it.each([
-    ['azure api-key', 'api-key: 0123456789abcdef0123456789abcdef', '0123456789abcdef0123456789abcdef'],
+    ['azure api-key', `api-key: ${repeatedHex}`, repeatedHex],
     ['aws secret access key', '"aws_secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'],
     ['client secret', 'client_secret=Abc123Def456Ghi789Jkl', 'Abc123Def456Ghi789Jkl'],
     ['session token', 'session-token FQoGZXIvYXdzEBYaDJ0123456789abcdef', 'FQoGZXIvYXdzEBYaDJ0123456789abcdef'],
@@ -69,7 +71,7 @@ describe('redactor: unprefixed secrets behind a label', () => {
   });
 
   it('keeps the label readable so logs stay diagnosable', () => {
-    expect(createDefaultRedactor().redact('api-key: 0123456789abcdef0123456789abcdef')).toBe('api-key: [REDACTED]');
+    expect(createDefaultRedactor().redact(`api-key: ${repeatedHex}`)).toBe('api-key: [REDACTED]');
   });
 
   it('leaves unlabeled hex-looking values (commit SHAs, hashes) alone', () => {

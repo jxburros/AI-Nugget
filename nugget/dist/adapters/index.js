@@ -1,3 +1,4 @@
+import { AIError } from '../errors.js';
 import { AnthropicAdapter } from './engines/anthropic.js';
 import { GoogleAdapter } from './engines/google.js';
 import { OllamaAdapter } from './engines/ollama.js';
@@ -17,7 +18,13 @@ export function adapterFor(provider, baseUrl, protocol) {
         return new GoogleAdapter(provider);
     if (profile.engine === 'ollama')
         return new OllamaAdapter(provider);
-    return new OpenAIChatAdapter(provider, profile);
+    if (profile.engine === 'responses')
+        return new ResponsesAdapter(provider, profile);
+    if (profile.engine === 'converse')
+        return new ConverseAdapter(provider);
+    if (profile.engine === 'openaiChat')
+        return new OpenAIChatAdapter(provider, profile);
+    throw new AIError('Unknown provider engine', { kind: 'invalid_request', provider });
 }
 export { PROVIDER_PROFILES, profileFor } from './profiles.js';
 //# sourceMappingURL=index.js.map

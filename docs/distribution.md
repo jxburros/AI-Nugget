@@ -76,7 +76,7 @@ Three supported paths, in order of preference:
    GitHub Packages for GitHub-native workflows and existing portfolio consumers.
    Those apps add a project `.npmrc`:
 
-   ```
+   ```text
    @jxburros:registry=https://npm.pkg.github.com
    //npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
    ```

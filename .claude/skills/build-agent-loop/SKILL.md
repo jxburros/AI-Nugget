@@ -30,12 +30,11 @@ const getWeather = defineTool({
 });
 ```
 
-**Validation caveat:** built-in arg validation is intentionally light —
-object-ness, `required` presence, and top-level `properties[key].type` only.
-No `enum`, nested schemas, `oneOf`, bounds, `pattern`, or array `items`. If a
-tool needs stricter guarantees, validate `args` again inside `execute` with the
-app's own schema library. Tool results are fed back to the model; thrown errors
-become `tool_result` events with `isError: true` (the model sees them as data).
+Built-in validation checks required own fields, top-level types, scalar
+property enums and `additionalProperties: false`. Supply a Standard Schema
+`input` for nested checks and bounds. Check authorization inside `execute`.
+Thrown errors and structured `{ ok: false }` results produce
+`tool_result` with `isError: true`.
 
 ## Run the loop
 

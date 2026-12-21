@@ -13,9 +13,9 @@ export function estimatedUsage(inputText: string, outputText: string): Usage {
 }
 
 export function mergeUsage(a: Usage, b: Usage): Usage {
-  return {
-    inputTokens: (a.inputTokens ?? 0) + (b.inputTokens ?? 0),
-    outputTokens: (a.outputTokens ?? 0) + (b.outputTokens ?? 0),
-    estimated: a.estimated || b.estimated,
-  };
+  const usage: Usage = { estimated: a.estimated || b.estimated };
+  for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'reasoningTokens'] as const) {
+    if (a[key] !== undefined || b[key] !== undefined) usage[key] = (a[key] ?? 0) + (b[key] ?? 0);
+  }
+  return usage;
 }

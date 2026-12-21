@@ -1,5 +1,5 @@
 import { createDefaultRedactor } from './redact.js';
-import { parseRateLimitHeaders, retryDelayFromHeaders } from './ratelimit.js';
+import { parseRateLimitHeaders, redactRateLimit, retryDelayFromHeaders } from './ratelimit.js';
 import type { AIErrorKind, RateLimitInfo } from './types.js';
 
 /**
@@ -18,6 +18,7 @@ export class AIError extends Error {
   provider?: string;
   raw?: string;
   retryAfterMs?: number;
+  requestId?: string;
   /** Rate-limit headers the provider sent with this failure, normalized. */
   rateLimit?: RateLimitInfo;
 
@@ -28,6 +29,7 @@ export class AIError extends Error {
     provider?: string;
     raw?: string;
     retryAfterMs?: number;
+    requestId?: string;
     rateLimit?: RateLimitInfo;
     cause?: unknown;
   }) {
@@ -38,6 +40,7 @@ export class AIError extends Error {
     if (opts.status !== undefined) this.status = opts.status;
     if (opts.provider !== undefined) this.provider = opts.provider;
     if (opts.raw !== undefined) this.raw = opts.raw;
+    if (opts.requestId !== undefined) this.requestId = opts.requestId;
     if (opts.retryAfterMs !== undefined) this.retryAfterMs = opts.retryAfterMs;
     if (opts.rateLimit !== undefined) this.rateLimit = opts.rateLimit;
     if (opts.cause !== undefined) this.cause = opts.cause;
@@ -48,8 +51,32 @@ export function defaultRetryable(kind: AIErrorKind): boolean {
   return kind === 'rate_limit' || kind === 'timeout' || kind === 'network' || kind === 'server' || kind === 'invalid_response';
 }
 
-export function classify(status: number, body = '', provider?: string, headers?: Headers): AIError {
-  const excerpt = wireRedactor.redact(body.slice(0, 200));
+// Some local gateways JSON-encode the upstream error inside another error.
+// Extract the message before bounding it, so the excerpt remains useful.
+function providerMessage(value: unknown, depth = 0): string | undefined {
+  if (depth > 5) return undefined;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text.startsWith('{') && !text.startsWith('[')) return text;
+    try { return providerMessage(JSON.parse(text), depth + 1); } catch { return undefined; }
+  }
+  if (Array.isArray(value)) return providerMessage(value[0], depth + 1);
+  if (!value || typeof value !== 'object') return undefined;
+  for (const key of ['message', 'error', 'detail', 'msg', 'reason']) {
+    const message = providerMessage((value as Record<string, unknown>)[key], depth + 1);
+    if (message) return message;
+  }
+  return undefined;
+}
+
+export function providerRequestId(headers?: Headers): string | undefined {
+  const id = headers?.get('x-request-id') ?? headers?.get('request-id') ?? headers?.get('x-amzn-requestid');
+  return id && /^[a-z0-9._:-]{1,128}$/i.test(id) ? id : undefined;
+}
+
+export function classify(status: number, body = '', provider?: string, headers?: Headers, redact = wireRedactor.redact): AIError {
+  const excerpt = redact(body).slice(0, 200);
+  const message = redact(providerMessage(body) ?? body).replace(/\s+/g, ' ').slice(0, 200);
   const lower = body.toLowerCase();
   let kind: AIErrorKind = 'server';
   // 403 is classified as `auth` (non-retryable) deliberately: a forbidden
@@ -59,8 +86,8 @@ export function classify(status: number, body = '', provider?: string, headers?:
   if (status === 401 || status === 403) kind = 'auth';
   else if (status === 408) kind = 'timeout';
   else if (status === 429) kind = 'rate_limit';
-  else if (status === 400 || status === 422) {
-    kind = lower.includes('context') || lower.includes('maximum context') || lower.includes('token limit')
+  else if (status === 400 || status === 413 || status === 422) {
+    kind = /context_length_exceeded|exceed_context_size|maximum context length|context (window|length|size).{0,40}(exceed|too small|limit)|exceeds?.{0,40}context|token limit|(prompt|request|input|message).{0,35}too long/.test(lower)
       ? 'context_length'
       : 'invalid_request';
   } else if (status === 404 || status === 410) {
@@ -76,12 +103,14 @@ export function classify(status: number, body = '', provider?: string, headers?:
   // client-side request problem, so `invalid_request` is honest for it.
   else kind = 'invalid_request';
 
-  const rateLimit = parseRateLimitHeaders(headers);
-  return new AIError(`HTTP ${status}: ${excerpt}`, {
+  const rateLimit = redactRateLimit(parseRateLimitHeaders(headers), redact);
+  const requestId = providerRequestId(headers);
+  return new AIError(`HTTP ${status}: ${message}`, {
     kind,
     status,
     provider,
     raw: excerpt,
+    requestId: requestId && redact(requestId),
     retryAfterMs: retryDelayFromHeaders(headers, status, rateLimit),
     rateLimit,
   });
@@ -89,7 +118,7 @@ export function classify(status: number, body = '', provider?: string, headers?:
 
 export function fromUnknown(error: unknown, provider?: string): AIError {
   if (error instanceof AIError) return error;
-  if (error instanceof DOMException && error.name === 'AbortError') {
+  if (error instanceof Error && error.name === 'AbortError') {
     return new AIError('Request was canceled', { kind: 'canceled', retryable: false, provider, cause: error });
   }
   if (error instanceof Error && /timeout|timed out/i.test(error.message)) {

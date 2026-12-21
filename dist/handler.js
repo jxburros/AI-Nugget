@@ -1,12 +1,12 @@
 import { adapterFor } from './adapters/index.js';
 import { applyAuth, profileFor } from './adapters/profiles.js';
 import { connectionBaseUrl } from './adapters/cloud.js';
-import { AIError, fromUnknown } from './errors.js';
+import { AIError, classify, fromUnknown, providerRequestId } from './errors.js';
 import { extractJson, standardJsonSchema } from './json.js';
 import { containsReasoningBlock, createReasoningStripper, stripReasoningBlocks } from './reasoning.js';
 import { allowAllPolicy } from './policy.js';
 import { SessionRedactor } from './redact.js';
-import { parseRateLimitHeaders } from './ratelimit.js';
+import { parseRateLimitHeaders, redactRateLimit } from './ratelimit.js';
 import { MCP_TOKEN, promptChars, sleep } from './util.js';
 /**
  * A *startup* notice, so it fires once per process rather than once per handler
@@ -18,8 +18,11 @@ let warnedNoPolicy = false;
 export function resetPolicyWarningForTests() {
     warnedNoPolicy = false;
 }
+/** Runtime feature detection for hosts that must pin a transport per endpoint. */
+export const transportCapabilities = Object.freeze({ connectionFetch: true });
 export class AIHandler {
     opts;
+    static supportsConnectionFetch = true;
     active = 0;
     queue = [];
     lastStarted = 0;
@@ -27,6 +30,10 @@ export class AIHandler {
     policy;
     constructor(opts) {
         this.opts = opts;
+        const max = opts.limits?.maxConcurrent;
+        if (max !== undefined && !(max === Infinity || (Number.isInteger(max) && max > 0))) {
+            throw new AIError('maxConcurrent must be a positive integer', { kind: 'invalid_request' });
+        }
         this.policy = opts.policy ?? allowAllPolicy();
         // `allowAllPolicy()` stays the default — a library must not decide an app's
         // governance — but "no policy configured" should be visible at runtime, not
@@ -53,7 +60,7 @@ export class AIHandler {
     async *stream(conn, req) {
         const callId = createCallId();
         const startedAt = Date.now();
-        const preflight = await this.preflight(callId, conn, req.model, req.metadata);
+        const preflight = await this.preflight(callId, conn, req.model, req.metadata, req.providerOptions);
         if (!preflight.ok)
             return yield* this.failStream(callId, conn, req, startedAt, 1, preflight.error);
         // One idempotency key per logical call, reused across every retry attempt,
@@ -63,19 +70,22 @@ export class AIHandler {
         // Capture rate-limit headers from every attempt's response at the transport
         // seam, so no engine has to thread them through.
         let rateLimit;
+        let requestId;
         const baseTransport = keyed.fetch;
         const resolved = {
             ...keyed,
             fetch: async (input, init) => {
                 const res = await (baseTransport ?? globalThis.fetch)(input, init);
-                rateLimit = parseRateLimitHeaders(res.headers) ?? rateLimit;
+                rateLimit = redactRateLimit(parseRateLimitHeaders(res.headers), text => this.redact(text));
+                const id = providerRequestId(res.headers);
+                requestId = id && this.redact(id);
                 return res;
             },
         };
-        const adapter = adapterFor(conn.provider, resolved.baseUrl, conn.protocol);
         let adapterReq = req;
         if (req.mcpServers?.length) {
-            const mcp = await this.resolveMcpServers(conn, req.mcpServers);
+            const mcp = await this.resolveMcpServers(conn, req.mcpServers)
+                .catch(error => ({ ok: false, error: fromUnknown(error, conn.provider) }));
             if (!mcp.ok)
                 return yield* this.failStream(callId, conn, req, startedAt, 1, mcp.error);
             adapterReq = { ...req, mcpServers: mcp.servers };
@@ -84,6 +94,7 @@ export class AIHandler {
         let recorded = false;
         let attempt = 0;
         try {
+            const adapter = adapterFor(conn.provider, resolved.baseUrl, conn.protocol);
             await this.acquire(req.signal);
             acquired = true;
             const maxAttempts = this.opts.retry?.maxAttempts ?? 3;
@@ -92,6 +103,8 @@ export class AIHandler {
             const stripInline = this.opts.stripInlineReasoning !== false;
             for (;;) {
                 attempt += 1;
+                rateLimit = undefined;
+                requestId = undefined;
                 // One stripper per attempt: a retried stream starts its tag state over.
                 const stripper = stripInline ? createReasoningStripper() : null;
                 try {
@@ -103,7 +116,8 @@ export class AIHandler {
                             }
                             continue;
                         }
-                        if (event.type === 'delta' || event.type === 'tool_call' || event.type === 'reasoning')
+                        if (event.type === 'delta' || event.type === 'tool_call' || event.type === 'reasoning' ||
+                            (event.type === 'context' && ['media', 'tool_arguments_delta', 'provider_event', 'provider_output', 'mcp_tool_use', 'mcp_tool_result'].includes(event.kind)))
                             emittedOutput = true;
                         if (event.type === 'delta' && stripper) {
                             // Inline reasoning never reaches `delta`; it rides the reasoning channel like a
@@ -117,6 +131,8 @@ export class AIHandler {
                         }
                         if (event.type === 'done') {
                             let result = rateLimit ? { ...event.result, rateLimit } : event.result;
+                            if (requestId)
+                                result = { ...result, requestId };
                             if (stripper) {
                                 const tail = stripper.end();
                                 if (tail.reasoning)
@@ -137,7 +153,11 @@ export class AIHandler {
                     throw new AIError('Provider did not emit a done event', { kind: 'invalid_response', provider: conn.provider });
                 }
                 catch (errorValue) {
-                    const error = fromUnknown(errorValue, conn.provider);
+                    const error = req.signal?.aborted ? new AIError('Request was canceled', { kind: 'canceled', provider: conn.provider }) : fromUnknown(errorValue, conn.provider);
+                    if (requestId && !error.requestId)
+                        error.requestId = requestId;
+                    if (rateLimit && !error.rateLimit)
+                        error.rateLimit = rateLimit;
                     // `emittedOutput` stops retries once any byte has reached the caller:
                     // never silently re-run a partially delivered answer.
                     if (!error.retryable || attempt >= maxAttempts || req.signal?.aborted || emittedOutput) {
@@ -175,8 +195,26 @@ export class AIHandler {
      * recorded — each caller owns its own telemetry shape (`recordFailure` for
      * chat/probe, `recordEmbed` for embeddings) and records the returned error.
      */
-    async preflight(callId, conn, model, metadata) {
-        const policyResult = this.policy.checkModel(conn.provider, model);
+    async preflight(callId, conn, model, metadata, options) {
+        if (conn.keyRef?.kind === 'literal')
+            this.sessionRedactor.addSecret(conn.keyRef.value);
+        for (const [name, value] of Object.entries(conn.headers ?? {})) {
+            if (AUTH_HEADERS.has(name.toLowerCase()))
+                this.sessionRedactor.addSecret(value.replace(/^Bearer\s+/i, ''));
+        }
+        // Passthrough options must not replace the governed target after approval.
+        const tools = options?.tools;
+        if ((options && Object.hasOwn(options, 'model') && options.model !== model) ||
+            options?.mcp_servers !== undefined || (Array.isArray(tools) && tools.some(tool => tool?.type === 'mcp'))) {
+            return { ok: false, error: new AIError('Set model and mcpServers on the governed request', { kind: 'invalid_request', provider: conn.provider }) };
+        }
+        let policyResult;
+        try {
+            policyResult = this.policy.checkModel(conn.provider, model);
+        }
+        catch {
+            return { ok: false, error: new AIError('Model policy check failed', { kind: 'policy_blocked', provider: conn.provider }) };
+        }
         if (!policyResult.allowed) {
             return { ok: false, error: new AIError(policyResult.reason, { kind: 'policy_blocked', retryable: false, provider: conn.provider }) };
         }
@@ -195,7 +233,7 @@ export class AIHandler {
                 connection: safeConnection(conn),
                 provider: conn.provider,
                 model,
-                metadata,
+                metadata: redactMetadata(metadata, text => this.redact(text)),
                 resolved: safeResolved(resolved),
             };
             if (await this.opts.hooks?.beforeCall?.(info) === 'deny') {
@@ -209,7 +247,6 @@ export class AIHandler {
         }
         return { ok: true, resolved };
     }
-    /** Record a failed call and emit the single redacted `error` event for it. */
     /**
      * Governs and resolves provider-hosted MCP servers: each URL must pass
      * `policy.checkMcpServer` (when configured) and be `https://`, and each
@@ -218,8 +255,17 @@ export class AIHandler {
      */
     async resolveMcpServers(conn, servers) {
         const out = [];
+        const names = new Set();
         for (const server of servers) {
-            if (!/^https:\/\//i.test(server.url)) {
+            if (!server.name || names.has(server.name))
+                throw new AIError('MCP servers require unique names', { kind: 'invalid_request', provider: conn.provider });
+            names.add(server.name);
+            let url;
+            try {
+                url = new URL(server.url);
+            }
+            catch { /* rejected below */ }
+            if (!url || url.protocol !== 'https:' || url.username || url.password || !/^https:\/\//i.test(server.url)) {
                 return { ok: false, error: new AIError(`MCP server ${server.name} must use an https:// URL`, { kind: 'invalid_request', retryable: false, provider: conn.provider }) };
             }
             const verdict = this.policy.checkMcpServer?.(conn.provider, { name: server.name, url: server.url }) ?? { allowed: true };
@@ -229,9 +275,13 @@ export class AIHandler {
                 out.push(server);
                 continue;
             }
+            if (server.authorization.kind === 'literal')
+                this.sessionRedactor.addSecret(server.authorization.value);
             const key = await this.opts.keySource.resolve(server.authorization);
             if (!key.ok)
                 return { ok: false, error: new AIError(`MCP server ${server.name} token unavailable: ${key.reason}`, { kind: 'key_unavailable', retryable: false, provider: conn.provider }) };
+            if (!key.apiKey?.trim())
+                throw new AIError('MCP authorization requires a token', { kind: 'key_unavailable', provider: conn.provider });
             this.sessionRedactor.addSecret(key.apiKey);
             out.push({ ...server, [MCP_TOKEN]: key.apiKey ?? undefined });
         }
@@ -241,11 +291,11 @@ export class AIHandler {
         await this.recordFailure(callId, conn, req, startedAt, attempts, error);
         yield { type: 'error', error: this.redactedError(error) };
     }
-    async listModels(conn) {
+    async listModels(conn, options = {}) {
         return this.runProbe(conn, '__listModels__', async (resolved) => {
             const adapter = adapterFor(conn.provider, resolved.baseUrl, conn.protocol);
-            return adapter.listModels?.(resolved) ?? [];
-        });
+            return adapter.listModels?.(resolved, options) ?? [];
+        }, options.signal);
     }
     async testConnection(conn) {
         try {
@@ -324,16 +374,20 @@ export class AIHandler {
             await this.recordEmbed(callId, conn, req, startedAt, { estimated: true }, inputChars, error);
             throw this.redactedError(error);
         };
-        const preflight = await this.preflight(callId, conn, req.model, req.metadata);
+        const preflight = await this.preflight(callId, conn, req.model, req.metadata, req.providerOptions);
         if (!preflight.ok)
             return fail(preflight.error);
         const resolved = preflight.resolved;
-        const adapter = adapterFor(conn.provider, resolved.baseUrl, conn.protocol);
-        if (!adapter.embed) {
-            return fail(new AIError(`Provider ${conn.provider} does not support embeddings`, { kind: 'invalid_request', retryable: false, provider: conn.provider }));
-        }
-        await this.acquire(req.signal);
+        let acquired = false;
         try {
+            const adapter = adapterFor(conn.provider, resolved.baseUrl, conn.protocol);
+            if (!adapter.embed) {
+                throw new AIError(`Provider ${conn.provider} does not support embeddings`, { kind: 'invalid_request', retryable: false, provider: conn.provider });
+            }
+            await this.acquire(req.signal);
+            acquired = true;
+            if (!req.input.length)
+                throw new AIError('Embedding input must not be empty', { kind: 'invalid_request', provider: conn.provider });
             const result = await adapter.embed(resolved, req);
             await this.recordEmbed(callId, conn, req, startedAt, result.usage, inputChars);
             return result;
@@ -342,11 +396,12 @@ export class AIHandler {
             return fail(fromUnknown(errorValue, conn.provider));
         }
         finally {
-            this.release();
+            if (acquired)
+                this.release();
         }
     }
     async recordEmbed(callId, conn, req, startedAt, usage, inputChars, error) {
-        const costUsd = error ? undefined : this.opts.pricing?.({ provider: conn.provider, model: req.model, usage });
+        const costUsd = error ? undefined : this.price(conn.provider, req.model, usage);
         await this.record({
             callId,
             connectionId: conn.id,
@@ -364,7 +419,7 @@ export class AIHandler {
             ...(costUsd !== undefined ? { costUsd } : {}),
         });
     }
-    async runProbe(conn, operation, action) {
+    async runProbe(conn, operation, action, signal) {
         const callId = createCallId();
         const startedAt = Date.now();
         const req = { model: operation, messages: [], metadata: { operation } };
@@ -373,7 +428,7 @@ export class AIHandler {
             if (!preflight.ok)
                 throw preflight.error;
             const resolved = preflight.resolved;
-            await this.acquire(undefined);
+            await this.acquire(signal);
             try {
                 const value = await action(resolved);
                 await this.recordSuccess(callId, conn, req, startedAt, 1, {
@@ -397,17 +452,35 @@ export class AIHandler {
         }
     }
     async resolveConnection(conn) {
-        const profile = profileFor(conn.provider, conn.baseUrl);
+        if (conn.protocol !== undefined && !['chat-completions', 'responses', 'converse'].includes(conn.protocol)) {
+            throw new AIError('Unknown connection protocol', { kind: 'invalid_request', provider: conn.provider });
+        }
         const baseUrl = connectionBaseUrl(conn);
         if (!baseUrl)
             throw new AIError(`Provider ${conn.provider} requires baseUrl`, { kind: 'invalid_request', retryable: false, provider: conn.provider });
+        let endpoint;
+        try {
+            endpoint = new URL(baseUrl);
+        }
+        catch {
+            throw new AIError('Invalid provider base URL', { kind: 'invalid_request', provider: conn.provider });
+        }
+        if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.hash || endpoint.search) {
+            throw new AIError('Expected an HTTP(S) base URL without credentials, query or fragment', { kind: 'invalid_request', provider: conn.provider });
+        }
+        const profile = profileFor(conn.provider, baseUrl);
         const keyRef = conn.keyRef ?? { kind: 'none' };
         const key = await this.opts.keySource.resolve(keyRef);
         if (!key.ok) {
             throw new AIError(`API key unavailable: ${key.reason}`, { kind: 'key_unavailable', retryable: false, provider: conn.provider });
         }
+        if (!key.authorize && !key.apiKey?.trim() && (keyRef.kind !== 'none' ||
+            (!conn.keyRef && !profile.quirks?.keyOptional && !conn.fetch && !this.opts.fetch &&
+                !Object.keys(conn.headers ?? {}).some(name => AUTH_HEADERS.has(name.toLowerCase()))))) {
+            throw new AIError('API key unavailable: missing', { kind: 'key_unavailable', provider: conn.provider });
+        }
         this.sessionRedactor.addSecret(key.apiKey);
-        const transport = this.opts.fetch ?? globalThis.fetch;
+        const transport = conn.fetch ?? this.opts.fetch ?? globalThis.fetch;
         const authorize = key.authorize;
         const signedFetch = authorize ? async (input, init) => {
             const request = new Request(input, init);
@@ -426,20 +499,29 @@ export class AIHandler {
             if (signed.url !== request.url || signed.method !== request.method) {
                 throw new AIError('Request authorizer changed the endpoint or method', { kind: 'invalid_request', retryable: false, provider: conn.provider });
             }
-            for (const name of ['authorization', 'x-amz-security-token', 'x-api-key', 'api-key']) {
-                this.sessionRedactor.addSecret(signed.headers.get(name));
+            for (const name of AUTH_HEADERS) {
+                this.sessionRedactor.addSecret(signed.headers.get(name)?.replace(/^Bearer\s+/i, ''));
             }
             return transport(signed, { signal });
-        } : this.opts.fetch;
+        } : transport;
         return {
             ...conn,
             baseUrl: trimSlash(baseUrl),
             apiKey: key.apiKey,
             headers: applyAuth(conn.auth ? { ...profile, auth: conn.auth } : profile, key.apiKey, conn.headers ?? {}),
-            fetch: signedFetch,
+            fetch: async (input, init) => {
+                const response = await signedFetch(input, init);
+                if (!response.ok) {
+                    // Scrub exact secrets before truncation, including opaque local host keys.
+                    throw classify(response.status, await response.text(), conn.provider, response.headers, text => this.redact(text));
+                }
+                return response;
+            },
         };
     }
     async acquire(signal) {
+        if (signal?.aborted)
+            throw new AIError('Request was canceled', { kind: 'canceled' });
         const max = this.opts.limits?.maxConcurrent ?? Number.POSITIVE_INFINITY;
         while (this.active >= max) {
             await new Promise((resolve, reject) => {
@@ -483,8 +565,10 @@ export class AIHandler {
         while (this.queue.length) {
             const waiter = this.queue.shift();
             waiter.signal?.removeEventListener('abort', waiter.onAbort);
-            if (waiter.signal?.aborted)
+            if (waiter.signal?.aborted) {
+                waiter.reject(new AIError('Request was canceled', { kind: 'canceled' }));
                 continue;
+            }
             waiter.resolve();
             break;
         }
@@ -495,18 +579,29 @@ export class AIHandler {
         if (error.retryAfterMs !== undefined)
             return Math.min(error.retryAfterMs, max);
         const exponential = Math.min(max, base * 2 ** Math.max(0, attempt - 1));
-        return Math.round(exponential * (0.75 + Math.random() * 0.5));
+        return Math.min(max, Math.round(exponential * (0.75 + Math.random() * 0.5)));
+    }
+    price(provider, model, usage) {
+        try {
+            const cost = this.opts.pricing?.({ provider, model, usage: { ...usage } });
+            return Number.isFinite(cost) ? cost : undefined;
+        }
+        catch {
+            return undefined;
+        }
     }
     async recordSuccess(callId, conn, req, startedAt, attempts, result) {
-        const costUsd = this.opts.pricing?.({ provider: conn.provider, model: req.model, usage: result.usage });
+        const costUsd = req.model === '__listModels__' || req.model === '__testConnection__' ? undefined : this.price(conn.provider, req.model, result.usage);
         await this.record({
             callId,
             connectionId: conn.id,
             provider: conn.provider,
             model: req.model,
             startedAt,
-            timing: result.timing,
-            usage: result.usage,
+            ...(result.returnedModel ? { returnedModel: this.redact(result.returnedModel) } : {}),
+            ...(result.requestId ? { requestId: result.requestId } : {}),
+            timing: { ...result.timing },
+            usage: { ...result.usage },
             finishReason: result.finishReason,
             attempts,
             metadata: req.metadata,
@@ -531,6 +626,7 @@ export class AIHandler {
             metadata: req.metadata,
             promptChars: promptChars(req.messages),
             responseChars: 0,
+            ...(error.requestId ? { requestId: this.redact(error.requestId) } : {}),
             ...(error.rateLimit ? { rateLimit: error.rateLimit } : {}),
         });
     }
@@ -538,6 +634,9 @@ export class AIHandler {
         const redacted = redactRecord(record, (text) => this.redact(text));
         try {
             await this.opts.telemetry?.record(redacted);
+        }
+        catch { /* The independent afterCall hook still runs. */ }
+        try {
             await this.opts.hooks?.afterCall?.(redacted);
         }
         catch {
@@ -546,7 +645,13 @@ export class AIHandler {
         }
     }
     redact(text) {
-        return (this.opts.redactor ?? this.sessionRedactor).redact(this.sessionRedactor.redact(text));
+        try {
+            const safe = this.sessionRedactor.redact(text);
+            return this.opts.redactor?.redact(safe) ?? safe;
+        }
+        catch {
+            return REDACTED;
+        }
     }
     redactedError(error) {
         return new AIError(this.redact(error.message), {
@@ -555,6 +660,7 @@ export class AIHandler {
             retryable: error.retryable,
             provider: error.provider,
             raw: error.raw === undefined ? undefined : this.redact(error.raw),
+            requestId: error.requestId && this.redact(error.requestId),
             retryAfterMs: error.retryAfterMs,
             rateLimit: error.rateLimit,
             cause: this.redactedCause(error.cause),
@@ -563,11 +669,11 @@ export class AIHandler {
     redactedCause(cause) {
         if (cause instanceof Error) {
             const redacted = new Error(this.redact(cause.message));
-            redacted.name = cause.name;
+            redacted.name = this.redact(cause.name);
             redacted.stack = undefined;
             return redacted;
         }
-        return cause;
+        return typeof cause === 'string' ? this.redact(cause) : undefined;
     }
 }
 function redactRecord(record, redact) {
@@ -587,7 +693,13 @@ function redactMetadata(metadata, redact) {
     if (!metadata)
         return undefined;
     try {
-        return JSON.parse(redact(JSON.stringify(metadata)));
+        // Unescape each value before exact matching. Never rewrite field names
+        // merely because a short, local key occurs inside them.
+        return JSON.parse(JSON.stringify(metadata), (key, value) => {
+            if (AUTH_HEADERS.has(key.toLowerCase()) || /(?:^|[_-])(?:api[_-]?key|password|passwd|client[_-]?secret|private[_-]?key|secret[_-]?access[_-]?key|(?:auth|access|refresh|session)[_-]?token)$/i.test(key))
+                return REDACTED;
+            return typeof value === 'string' ? redact(value) : value;
+        });
     }
     catch {
         return { redacted: true, note: 'metadata was not JSON-serializable' };
@@ -613,7 +725,8 @@ function safeResolved(resolved) {
  * obvious thing to do and would otherwise ship the key in clear text.
  */
 function safeConnection(conn) {
-    return { ...conn, ...safeKeyRef(conn) };
+    const { fetch: _fetch, headers, ...rest } = conn;
+    return { ...rest, ...safeKeyRef(conn), ...(headers ? { headers: maskAuthHeaders(headers) } : {}) };
 }
 function safeKeyRef(conn) {
     if (conn.keyRef?.kind !== 'literal')
@@ -622,7 +735,7 @@ function safeKeyRef(conn) {
 }
 const REDACTED = '[REDACTED]';
 /** Header names whose value is derived from the API key by {@link applyAuth}. */
-const AUTH_HEADERS = new Set(['authorization', 'x-api-key', 'x-goog-api-key', 'api-key']);
+const AUTH_HEADERS = new Set(['authorization', 'x-api-key', 'x-goog-api-key', 'api-key', 'x-amz-security-token', 'proxy-authorization', 'cookie', 'x-auth-token']);
 function maskAuthHeaders(headers) {
     const masked = {};
     for (const [name, value] of Object.entries(headers)) {

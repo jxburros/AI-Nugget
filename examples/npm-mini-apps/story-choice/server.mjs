@@ -1,16 +1,22 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
-import { AIError, AIHandler, envKeySource, extractJsonWithSchema, requireString, requireStringArray } from '@jxburros/ai-nugget';
+import { AIError, AIHandler, envConnection, envKeySource, profileFor, extractJsonWithSchema, requireString, requireStringArray } from '@jxburros/ai-nugget';
 import { statusForError, messageForError } from './ai-error-map.mjs';
 
-// AI Nugget ships an `envConnection()` helper (next release after 0.3.1) that
-// collapses this block into one call; this example still targets the
-// published 0.3.1 range, so it stays inline until that release goes out.
 const app = express();
 const handler = new AIHandler({ keySource: envKeySource() });
 const port = process.env.PORT || 3033;
-const connection = { id: 'story-choice', provider: process.env.AI_PROVIDER || 'openai', keyRef: { kind: 'env', name: process.env.AI_KEY_ENV || 'OPENAI_API_KEY' } };
-const model = process.env.AI_MODEL || 'gpt-4o-mini';
+// Remain safe with the older 0.8.0 envConnection defaults on npm.
+const provider = process.env.AI_PROVIDER?.trim() || 'openai';
+const anonymous = !process.env.AI_KEY_ENV?.trim() && profileFor(provider).quirks?.keyOptional;
+if (!anonymous && process.env.AI_BASE_URL?.trim() && !process.env.AI_KEY_ENV?.trim()) {
+  throw new Error('Set AI_KEY_ENV explicitly for a custom hosted endpoint');
+}
+const { connection, model } = envConnection({
+  id: 'story-choice',
+  defaultKeyEnv: provider.toUpperCase().replace(/-/g, '_') + '_API_KEY',
+});
+if (anonymous) connection.keyRef = { kind: 'none' };
 
 app.use(express.json());
 app.use(express.static(fileURLToPath(new URL('./public', import.meta.url))));

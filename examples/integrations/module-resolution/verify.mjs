@@ -23,6 +23,10 @@ for (const name of ['runAgent', 'defineTool', 'validateToolArgs']) {
 // `undefined` here is the classic dual-package failure.
 const cjs = require('@jxburros/ai-nugget');
 const cjsAgent = require('@jxburros/ai-nugget/agent');
+for (const mod of [esm, cjs]) {
+  assert.equal(mod.transportCapabilities.connectionFetch, true);
+  assert.equal(mod.AIHandler.supportsConnectionFetch, true);
+}
 assert.equal(typeof cjs.AIHandler, 'function', 'CJS AIHandler must be constructible');
 assert.equal(typeof cjs.envKeySource, 'function');
 assert.equal(typeof cjsAgent.runAgent, 'function', 'CJS agent entry must expose runAgent');

@@ -31,7 +31,7 @@ const handler = new AIHandler({
   keySource: envKeySource(),
   // 2. Governance is explicit, so no "unrestricted" startup warning and no
   //    surprise if someone passes an unexpected model name.
-  policy: allowlistPolicy({ openai: ['gpt-4o', 'gpt-4o-mini', '*'], ollama: ['*'] }),
+  policy: allowlistPolicy({ openai: ['gpt-4o', 'gpt-4o-mini'], ollama: ['*'] }),
   // 3. Per-instance limits. Behind N replicas the provider sees N x this.
   limits: { maxConcurrent: 8 },
   telemetry: { record: (r) => console.log('[ai]', r.provider, r.model, r.finishReason, r.timing.totalMs + 'ms') },
@@ -41,11 +41,16 @@ const app = express();
 app.use(express.json());
 
 app.post('/api/chat', async (req, res) => {
-  const connection = CONNECTIONS[req.body?.connectionId];
+  const id = req.body?.connectionId;
+  const connection = typeof id === 'string' && Object.hasOwn(CONNECTIONS, id) && CONNECTIONS[id];
   if (!connection) return res.status(400).json({ error: 'unknown connection' });
+  if (typeof req.body.message !== 'string' || !req.body.message.trim()) return res.status(400).json({ error: 'invalid message' });
   const model = req.body?.model ?? DEFAULT_MODEL[connection.id];
 
+  if (typeof model !== 'string' || !model.trim()) return res.status(400).json({ error: 'invalid model' });
+
   res.writeHead(200, {
+    'x-accel-buffering': 'no',
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache, no-transform',
     connection: 'keep-alive',
@@ -65,7 +70,7 @@ app.post('/api/chat', async (req, res) => {
       signal: controller.signal,
     })) {
       if (event.type === 'delta') send('delta', { text: event.text });
-      if (event.type === 'context') send('notice', { kind: event.kind, data: event.data });
+      if (event.type === 'context') send('notice', { kind: event.kind });
       if (event.type === 'retry') send('notice', { kind: 'retry', data: { attempt: event.attempt } });
       if (event.type === 'done') send('done', { usage: event.result.usage, finishReason: event.result.finishReason });
       // `error` events carry an already-redacted AIError. Map, don't forward.

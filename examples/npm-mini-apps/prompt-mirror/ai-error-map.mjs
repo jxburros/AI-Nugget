@@ -5,6 +5,7 @@
 const STATUS_BY_KIND = {
   invalid_request: 400,
   context_length: 413,
+  not_found: 502,
   auth: 502,
   key_unavailable: 500,
   policy_blocked: 403,
@@ -21,6 +22,7 @@ const STATUS_BY_KIND = {
 const MESSAGE_BY_KIND = {
   invalid_request: 'That request was invalid.',
   context_length: 'Your input is too long. Please shorten it and try again.',
+  not_found: 'The requested model is unavailable.',
   auth: 'The AI service is not configured correctly.',
   key_unavailable: 'The AI service is not configured correctly.',
   policy_blocked: 'This request was blocked by policy.',

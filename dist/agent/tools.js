@@ -16,6 +16,16 @@ export function defineTool(spec) {
 }
 /** Validate arguments with the tool's Standard Schema `input`, or the light built-in check. */
 export async function validateToolInput(tool, call) {
+    // Older compatible runtimes can emit broken JSON with an empty object
+    // fallback. Never execute that fallback as a valid no-argument command.
+    if (call.raw?.trim()) {
+        try {
+            JSON.parse(call.raw);
+        }
+        catch {
+            return { ok: false, message: `Tool ${tool.name} returned malformed arguments` };
+        }
+    }
     if (!tool.input)
         return validateToolArgs(tool, call);
     const result = await tool.input['~standard'].validate(call.arguments);
@@ -28,9 +38,10 @@ export async function validateToolInput(tool, call) {
 /**
  * Light validation only: object-ness, `required` presence, and top-level
  * `properties[key].type` against JS typeof/Array.isArray/Number.isInteger.
- * It does not implement full JSON Schema — no `enum`, nested `properties`,
+ * Also checks top-level additionalProperties: false and scalar property enums.
+ * It does not implement full JSON Schema — no nested `properties`,
  * `oneOf`/`anyOf`, numeric bounds, string `pattern`, array `items` schemas, or
- * `additionalProperties`. That's intentional for a zero-dependency nugget; a
+ * schema-valued additionalProperties. That's intentional for a zero-dependency nugget; a
  * caller that needs stricter guarantees should validate `args` again inside
  * `tool.execute` with its own schema library.
  */
@@ -44,15 +55,26 @@ export function validateToolArgs(tool, call) {
     const args = call.arguments;
     const required = Array.isArray(schema.required) ? schema.required.filter((key) => typeof key === 'string') : [];
     for (const key of required) {
-        if (!(key in args))
+        if (!Object.hasOwn(args, key))
             return { ok: false, message: `Tool ${tool.name} missing required argument: ${key}` };
     }
     const properties = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+    if (schema.additionalProperties === false) {
+        const extra = Object.keys(args).find(key => !Object.hasOwn(properties, key));
+        if (extra !== undefined)
+            return { ok: false, message: `Tool ${tool.name} unexpected argument: ${extra}` };
+    }
     for (const [key, spec] of Object.entries(properties)) {
-        if (!(key in args) || spec.type === undefined)
+        if (!Object.hasOwn(args, key) || !spec)
             continue;
         const value = args[key];
-        const ok = matchesType(value, spec.type);
+        if (Array.isArray(spec.enum) && spec.enum.every(v => v === null || typeof v !== 'object') && !spec.enum.includes(value)) {
+            return { ok: false, message: `Tool ${tool.name} argument ${key} is outside its enum` };
+        }
+        if (spec.type === undefined)
+            continue;
+        const types = Array.isArray(spec.type) ? spec.type : [spec.type];
+        const ok = types.some(type => matchesType(value, type));
         if (!ok)
             return { ok: false, message: `Tool ${tool.name} argument ${key} must be ${spec.type}` };
     }
@@ -61,6 +83,8 @@ export function validateToolArgs(tool, call) {
 function matchesType(value, type) {
     if (type === 'array')
         return Array.isArray(value);
+    if (type === 'number')
+        return Number.isFinite(value);
     if (type === 'integer')
         return typeof value === 'number' && Number.isInteger(value);
     if (type === 'null')

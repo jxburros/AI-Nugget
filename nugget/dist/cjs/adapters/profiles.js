@@ -164,11 +164,11 @@ exports.PROVIDER_PROFILES = {
     },
 };
 function profileFor(provider, baseUrl) {
-    if (provider === 'bedrock' && baseUrl && new URL(baseUrl).hostname.startsWith('bedrock-runtime.')) {
+    if (provider === 'bedrock' && baseUrl && /^https?:\/\/bedrock-runtime\./i.test(baseUrl)) {
         const profile = exports.PROVIDER_PROFILES.bedrock;
         return { ...profile, listModelsPath: undefined, quirks: { ...profile.quirks, unsupportedProbe: true } };
     }
-    return exports.PROVIDER_PROFILES[provider] ?? {
+    return Object.hasOwn(exports.PROVIDER_PROFILES, provider) ? exports.PROVIDER_PROFILES[provider] : {
         ...exports.PROVIDER_PROFILES['openai-compat'],
         defaultBaseUrl: baseUrl,
     };
@@ -177,6 +177,10 @@ function applyAuth(profile, apiKey, headers) {
     const next = { ...profile.defaultHeaders, ...headers };
     if (!apiKey)
         return next;
+    const authName = profile.auth === 'bearer' ? 'authorization' : profile.auth === 'api-key-header' ? 'api-key' : profile.auth;
+    for (const name of Object.keys(next))
+        if (name.toLowerCase() === authName)
+            delete next[name];
     if (profile.auth === 'bearer')
         next.authorization = `Bearer ${apiKey}`;
     else if (profile.auth === 'x-api-key')

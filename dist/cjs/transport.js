@@ -57,8 +57,10 @@ async function fetchJson(url, init) {
     const started = Date.now();
     try {
         const { fetch: transport = globalThis.fetch, timeoutMs: _timeout, provider: _provider, ...request } = init;
+        if (timeout.signal.aborted)
+            throw timeout.signal.reason;
         const res = await transport(url, { ...request, signal: timeout.signal });
-        const raw = await res.text().catch(() => '');
+        const raw = await res.text();
         if (!res.ok)
             throw (0, errors_js_1.classify)(res.status, raw, init.provider, res.headers);
         return { data: raw.trim() ? tolerantJson(raw) : null, status: res.status, totalMs: Date.now() - started };
@@ -66,6 +68,8 @@ async function fetchJson(url, init) {
     catch (error) {
         if (timeout.timedOut())
             throw new errors_js_1.AIError(`Request timed out after ${init.timeoutMs}ms`, { kind: 'timeout', provider: init.provider });
+        if (init.signal?.aborted)
+            throw new errors_js_1.AIError('Request was canceled', { kind: 'canceled', provider: init.provider });
         throw (0, errors_js_1.fromUnknown)(error, init.provider);
     }
     finally {
@@ -85,6 +89,8 @@ async function fetchJson(url, init) {
 async function postResponse(url, body, headers, signal, provider, transport = globalThis.fetch) {
     let res;
     try {
+        if (signal.aborted)
+            throw new errors_js_1.AIError('Request was canceled', { kind: 'canceled', provider });
         res = await transport(url, {
             method: 'POST',
             headers: { 'content-type': 'application/json', ...headers },
@@ -101,21 +107,23 @@ async function postResponse(url, body, headers, signal, provider, transport = gl
     }
     return res;
 }
-async function* sseLines(res) {
-    for await (const line of textLines(res)) {
+async function* sseLines(res, onChunk) {
+    for await (const line of textLines(res, onChunk)) {
         const trimmed = line.trim();
         if (!trimmed || trimmed.startsWith(':'))
             continue;
         if (!trimmed.startsWith('data:'))
             continue;
         const data = trimmed.slice(5).trim();
-        if (!data || data === '[DONE]')
+        if (data === '[DONE]')
+            return;
+        if (!data)
             continue;
         yield data;
     }
 }
-async function* ndjsonLines(res) {
-    for await (const line of textLines(res)) {
+async function* ndjsonLines(res, onChunk) {
+    for await (const line of textLines(res, onChunk)) {
         const trimmed = line.trim();
         if (!trimmed)
             continue;
@@ -127,7 +135,7 @@ async function* ndjsonLines(res) {
         }
     }
 }
-async function* textLines(res) {
+async function* textLines(res, onChunk) {
     if (!res.body) {
         const raw = await res.text().catch(() => '');
         for (const line of raw.split(/\r?\n/))
@@ -145,6 +153,7 @@ async function* textLines(res) {
                 completed = true;
                 break;
             }
+            onChunk?.();
             buffer += decoder.decode(value, { stream: true });
             let newlineIndex;
             while ((newlineIndex = buffer.indexOf('\n')) >= 0) {

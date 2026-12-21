@@ -2,7 +2,7 @@ import { AIError, classify } from '../../errors.js';
 import { postResponse, sseLines } from '../../transport.js';
 import { applyProviderOptions, asNumber, asRecord, asString, joinUrl, mcpToken } from '../../util.js';
 import { OpenAIChatAdapter, openAiPromptCache } from './openaiChat.js';
-import { partHasBytes, partUrl, promptCacheUnsupported, safeParse, streamError, streamTimeout, unsupportedPart } from './base.js';
+import { checkFrame, partHasBytes, partUrl, promptCacheUnsupported, safeParse, streamError, streamTimeout, unsupportedPart } from './base.js';
 /** Responses wire format shared by compatible providers. Explicit opt-in only. */
 export class ResponsesAdapter extends OpenAIChatAdapter {
     responsesProfile;
@@ -12,13 +12,13 @@ export class ResponsesAdapter extends OpenAIChatAdapter {
     }
     async *stream(conn, req) {
         const started = Date.now();
-        const timeout = streamTimeout(conn, req.signal);
         let firstTokenMs = null;
         let text = '';
         let response;
         yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
         if (req.promptCache && !this.responsesProfile.quirks?.promptCache)
             yield promptCacheUnsupported(conn.provider);
+        const timeout = streamTimeout(conn, req.signal);
         try {
             const body = responsesBody(conn, req, this.responsesProfile.quirks?.promptCache === true);
             if (this.responsesProfile.quirks?.responsesStreaming === false) {
@@ -27,8 +27,7 @@ export class ResponsesAdapter extends OpenAIChatAdapter {
             }
             const res = await postResponse(joinUrl(conn.baseUrl, '/responses'), body, conn.headers, timeout.signal, conn.provider, conn.fetch);
             if ((res.headers.get('content-type') ?? '').includes('text/event-stream')) {
-                for await (const line of sseLines(res)) {
-                    timeout.bump();
+                for await (const line of sseLines(res, timeout.bump)) {
                     const event = asRecord(safeParse(line));
                     if (!event)
                         throw invalid('Malformed Responses event', conn);
@@ -47,10 +46,14 @@ export class ResponsesAdapter extends OpenAIChatAdapter {
                         yield { type: 'context', kind: 'tool_arguments_delta', data: { itemId: event.item_id, delta: event.delta } };
                     }
                     else if (event.type === 'error' || event.type === 'response.failed') {
-                        throw responseFailure(asRecord(event.error) ?? asRecord(asRecord(event.response)?.error), conn);
+                        throw responseFailure(asRecord(event.error) ?? asRecord(asRecord(event.response)?.error) ?? event, conn);
+                    }
+                    else if (event.type === 'response.cancelled' || event.type === 'response.canceled') {
+                        throw new AIError('Responses request canceled', { kind: 'canceled', provider: conn.provider });
                     }
                     else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
                         response = asRecord(event.response);
+                        break;
                     }
                     else if (typeof event.type === 'string' && event.type.includes(':')) {
                         // Open Responses extension events are `slug:name`; surface, never drop.
@@ -63,10 +66,13 @@ export class ResponsesAdapter extends OpenAIChatAdapter {
             else {
                 response = asRecord(safeParse(await res.text()));
             }
+            if (response?.status === 'failed')
+                throw responseFailure(asRecord(response.error), conn);
+            if (response?.status === 'cancelled' || response?.status === 'canceled')
+                throw new AIError('Responses request canceled', { kind: 'canceled', provider: conn.provider });
+            checkFrame(response, conn.provider);
             if (!response || !Array.isArray(response.output))
                 throw invalid('Responses result has no output array', conn);
-            if (response.status === 'failed')
-                throw responseFailure(asRecord(response.error), conn);
             if (response.status !== 'completed' && response.status !== 'incomplete')
                 throw invalid(`Responses request did not complete (${String(response.status)})`, conn);
             const output = response.output.map(asRecord).filter((item) => !!item);
@@ -107,9 +113,9 @@ export class ResponsesAdapter extends OpenAIChatAdapter {
                     yield { type: 'context', kind: 'provider_output', data: item };
                 }
             }
-            if (!text && finalText) {
+            if (finalText.length > text.length && finalText.startsWith(text)) {
                 firstTokenMs ??= Date.now() - started;
-                yield { type: 'delta', text: finalText };
+                yield { type: 'delta', text: finalText.slice(text.length) };
             }
             for (const call of toolCalls)
                 yield { type: 'tool_call', call };
@@ -119,16 +125,21 @@ export class ResponsesAdapter extends OpenAIChatAdapter {
             const inputDetails = asRecord(usage?.input_tokens_details);
             const cachedInputTokens = asNumber(inputDetails?.cached_tokens);
             const cacheWriteTokens = asNumber(inputDetails?.cache_write_tokens);
+            const reasoningTokens = asNumber(asRecord(usage?.output_tokens_details)?.reasoning_tokens);
+            const responseId = asString(response.id);
+            const returnedModel = asString(response.model);
             const result = {
+                ...(returnedModel ? { returnedModel } : {}),
                 text: finalText || text,
                 ...(media.length ? { media } : {}),
                 toolCalls: toolCalls.length ? toolCalls : undefined,
-                providerState: { provider: conn.provider, model: req.model, protocol: 'responses', content: output },
+                providerState: { provider: conn.provider, model: req.model, protocol: 'responses', ...(responseId ? { responseId } : {}), content: output },
                 finishReason: response.status === 'incomplete'
                     ? asRecord(response.incomplete_details)?.reason === 'content_filter' ? 'content_filter' : 'length'
                     : toolCalls.length ? 'tool' : refused ? 'content_filter' : 'stop',
                 usage: {
                     inputTokens, outputTokens,
+                    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
                     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
                     ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
                     estimated: inputTokens === undefined && outputTokens === undefined,
@@ -191,7 +202,7 @@ function responsesBody(conn, req, promptCache = false) {
             continue;
         }
         if (message.role === 'tool') {
-            input.push({ type: 'function_call_output', call_id: message.toolCallId, output: typeof message.content === 'string' ? message.content : JSON.stringify(message.content) });
+            input.push({ type: 'function_call_output', call_id: message.toolCallId, output: typeof message.content === 'string' ? message.content : message.content.map(part => part.type === 'text' ? { type: 'input_text', text: part.text ?? '' } : responsesPart(part, conn.provider)) });
             continue;
         }
         input.push({ role: message.role, content: typeof message.content === 'string' ? message.content : message.content.map(part => part.type === 'text'
