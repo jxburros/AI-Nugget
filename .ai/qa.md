@@ -37,7 +37,7 @@ The browser suite requires Chromium. In CI, install it with
 locally, record that skip and rely on the required CI browser job before
 merging.
 
-Run `node examples/steel-chat/verify.mjs` after the build to check the demo with a local provider fixture.
+Run `node examples/steel-chat/verify.mjs` after the build to check the demo with a local provider fixture. Add `--browser` to exercise the UI in Chromium.
 For edited guides run `npx --yes markdownlint-cli2@0.25.0 '**/*.md'` on Node 24.
 The repository configuration excludes archived snapshots and dependency trees.
 

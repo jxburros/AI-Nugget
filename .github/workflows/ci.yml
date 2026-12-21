@@ -49,6 +49,8 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Browser contract tests
         run: npm run test:browser
+      - name: Exercise Steel Chat in Chromium
+        run: node examples/steel-chat/verify.mjs --browser
 
   nugget-drift:
     name: Nugget is up to date with src

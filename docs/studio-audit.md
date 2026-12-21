@@ -51,7 +51,7 @@ selection in the Steel Chat demo. See the [agent tests](../tests/agent.test.ts),
 | [#81](https://github.com/jxburros/AI-Nugget/issues/81), [#89](https://github.com/jxburros/AI-Nugget/issues/89) | Added lint to CI and the existing [13-level QA profile](../.ai/qa.yaml). External QA runner configuration was outside this change. |
 | [#84](https://github.com/jxburros/AI-Nugget/issues/84) | Extended existing [discovery](providers.md#model-discovery) and made the picker list catalogs without starting inference by default. |
 | [#85](https://github.com/jxburros/AI-Nugget/issues/85) | Unknown engines fail explicitly. Custom provider names still use the documented compatible endpoint with an explicit base URL. |
-| [#94](https://github.com/jxburros/AI-Nugget/issues/94) | Ran the browser library suite in Chromium. Added a local HTTP demo check to CI. The demo UI itself has no end-to-end browser test in this review. |
+| [#94](https://github.com/jxburros/AI-Nugget/issues/94) | Ran the browser library suite in Chromium. Added HTTP and headless UI checks to CI for a mocked chat, model selection, resetting history when changing providers and recovering after a network failure. |
 | [#103](https://github.com/jxburros/AI-Nugget/issues/103) | [Seven capability decisions](capability-review.md#verification-record) include verified behavior and deferred work. Keep the tracker open for live verification. |
 
 ## Verification and limits
