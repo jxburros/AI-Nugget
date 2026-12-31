@@ -20,6 +20,14 @@ describe('new provider contracts through AIHandler', () => {
     ['bedrock', 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1'],
     ['vertex', 'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/endpoints/openapi'],
     ['azure-openai-v1', 'https://deployment.openai.azure.com/openai/v1'],
+    ['nebius', 'https://api.tokenfactory.nebius.com/v1'],
+    ['baseten', 'https://inference.baseten.co/v1'],
+    ['novita', 'https://api.novita.ai/openai/v1'],
+    ['siliconflow', 'https://api.siliconflow.com/v1'],
+    ['digitalocean', 'https://inference.do-ai.run/v1'],
+    ['byteplus', 'https://ark.ap-southeast.bytepluses.com/api/v3'],
+    ['xiaomi', 'https://api.xiaomimimo.com/v1'],
+    ['stepfun', 'https://api.stepfun.ai/v1'],
   ])('%s constructs documented URL/auth and preserves model identity', async (provider, base) => {
     const { calls } = mockFetch(completion());
     const records: CallRecord[] = [];

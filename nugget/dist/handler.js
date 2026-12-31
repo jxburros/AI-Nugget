@@ -581,9 +581,9 @@ export class AIHandler {
         const exponential = Math.min(max, base * 2 ** Math.max(0, attempt - 1));
         return Math.min(max, Math.round(exponential * (0.75 + Math.random() * 0.5)));
     }
-    price(provider, model, usage) {
+    price(provider, model, usage, serviceTier) {
         try {
-            const cost = this.opts.pricing?.({ provider, model, usage: { ...usage } });
+            const cost = this.opts.pricing?.({ provider, model, usage: { ...usage }, ...(serviceTier ? { serviceTier } : {}) });
             return Number.isFinite(cost) ? cost : undefined;
         }
         catch {
@@ -591,7 +591,7 @@ export class AIHandler {
         }
     }
     async recordSuccess(callId, conn, req, startedAt, attempts, result) {
-        const costUsd = req.model === '__listModels__' || req.model === '__testConnection__' ? undefined : this.price(conn.provider, req.model, result.usage);
+        const costUsd = req.model === '__listModels__' || req.model === '__testConnection__' ? undefined : this.price(conn.provider, req.model, result.usage, result.serviceTier);
         await this.record({
             callId,
             connectionId: conn.id,
@@ -599,6 +599,7 @@ export class AIHandler {
             model: req.model,
             startedAt,
             ...(result.returnedModel ? { returnedModel: this.redact(result.returnedModel) } : {}),
+            ...(result.serviceTier ? { serviceTier: this.redact(result.serviceTier) } : {}),
             ...(result.requestId ? { requestId: result.requestId } : {}),
             timing: { ...result.timing },
             usage: { ...result.usage },

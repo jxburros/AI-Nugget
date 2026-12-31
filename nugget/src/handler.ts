@@ -76,7 +76,7 @@ export interface HandlerOptions {
    * `costUsd`. Return undefined to leave a call uncosted. Pricing tables live in
    * the app, not the library — this is only the seam to attach one.
    */
-  pricing?(info: { provider: string; model: string; usage: Usage }): number | undefined;
+  pricing?(info: { provider: string; model: string; usage: Usage; /** Tier the provider reported serving, when it did — fast and flex tiers bill differently. */ serviceTier?: string }): number | undefined;
 }
 
 /**
@@ -629,15 +629,15 @@ export class AIHandler {
     return Math.min(max, Math.round(exponential * (0.75 + Math.random() * 0.5)));
   }
 
-  private price(provider: string, model: string, usage: Usage): number | undefined {
+  private price(provider: string, model: string, usage: Usage, serviceTier?: string): number | undefined {
     try {
-      const cost = this.opts.pricing?.({ provider, model, usage: { ...usage } });
+      const cost = this.opts.pricing?.({ provider, model, usage: { ...usage }, ...(serviceTier ? { serviceTier } : {}) });
       return Number.isFinite(cost) ? cost : undefined;
     } catch { return undefined; }
   }
 
   private async recordSuccess(callId: string, conn: Connection, req: ChatRequest, startedAt: number, attempts: number, result: ChatResult): Promise<void> {
-    const costUsd = req.model === '__listModels__' || req.model === '__testConnection__' ? undefined : this.price(conn.provider, req.model, result.usage);
+    const costUsd = req.model === '__listModels__' || req.model === '__testConnection__' ? undefined : this.price(conn.provider, req.model, result.usage, result.serviceTier);
     await this.record({
       callId,
       connectionId: conn.id,
@@ -645,6 +645,7 @@ export class AIHandler {
       model: req.model,
       startedAt,
       ...(result.returnedModel ? { returnedModel: this.redact(result.returnedModel) } : {}),
+      ...(result.serviceTier ? { serviceTier: this.redact(result.serviceTier) } : {}),
       ...(result.requestId ? { requestId: result.requestId } : {}),
       timing: { ...result.timing },
       usage: { ...result.usage },

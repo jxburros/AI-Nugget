@@ -150,4 +150,6 @@ every `execute()`; see the
 - `examples/agent-native-tools.mjs` — `auto` resolving to native tool-calling
 - `examples/agent-approval-gate.mjs` — allow / deny / rewrite
 
-`AgentOptions.reasoningEffort` is forwarded to every turn — see `docs/providers.md`, "Reasoning effort".
+`AgentOptions` takes every [request setting](./providers.md#request-settings) a
+plain call does (`reasoningEffort`, `speed`, `verbosity`, `seed`,
+`parallelToolCalls`, …) and forwards it to each model turn.

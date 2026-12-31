@@ -1,5 +1,27 @@
 # Upgrading
 
+## 0.8.2 → 0.8.3
+
+New settings are optional and nothing extra is sent unless you use them. Three
+existing behaviors change:
+
+- **Claude Opus/Sonnet 5.6 and Fable/Mythos 5.2** now get adaptive thinking and
+  omit `temperature`/`topP`, as other current Claude models already did. Earlier
+  versions sent settings these models reject. Forced tool choice and
+  `reasoningEffort: 'none'` fail locally on them with `invalid_request`.
+- **Gemini 4** maps `xhigh`/`max` to its `xhigh` level instead of `high` (Carbon
+  stays at `high`), and `none`/`minimal` to `low`. Expect more thinking tokens
+  if you already ask for `xhigh` or `max`.
+- **Responses:** `providerOptions.reasoning` and `providerOptions.text` now merge
+  with `reasoningEffort` and `responseFormat` instead of replacing them.
+
+You may also see new `setting_unsupported` context events, including when a
+modern Claude model drops `temperature` or `topP`. If you `switch` over
+`toolChoice` or list provider names exhaustively, add the new values. A provider
+name you used through the `openai-compat` fallback (such as `novita` with a
+`baseUrl`) now resolves to its profile: a key becomes required and the agent
+loop's `auto` mode uses native tools.
+
 ## 0.8.1 → 0.8.2
 
 Check these behavior changes before deploying.

@@ -2,7 +2,7 @@ import { AIError } from '../../errors.js';
 import { postResponse } from '../../transport.js';
 import type { ChatMessage, ChatRequest, ContentPart, ChatResult, ProviderAdapter, ResolvedConnection, StreamEvent, ToolCall } from '../../types.js';
 import { applyProviderOptions, asNumber, asRecord, asString, joinUrl } from '../../util.js';
-import { mcpUnsupported, partBase64, promptCacheUnsupported, partHasBytes, partMime, safeParse, streamError, streamTimeout, unsupportedPart } from './base.js';
+import { mcpUnsupported, partBase64, promptCacheUnsupported, partHasBytes, partMime, safeParse, speedUnsupported, streamError, streamTimeout, unsupportedPart, unsupportedSettings } from './base.js';
 import { awsEvents } from './awsEventStream.js';
 
 /** Bedrock native Converse/ConverseStream, distinct from its compatible APIs. */
@@ -27,6 +27,9 @@ export class ConverseAdapter implements ProviderAdapter {
     yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
     if (req.mcpServers?.length) throw mcpUnsupported(conn.provider, 'Converse');
     if (req.promptCache) yield promptCacheUnsupported(conn.provider);
+    yield* unsupportedSettings(conn.provider, req, 'Converse (outside providerOptions.additionalModelRequestFields)', ['topK', 'seed', 'frequencyPenalty', 'presencePenalty', 'includeReasoning', 'verbosity', 'parallelToolCalls', 'logprobs', 'endUserId']);
+    if (req.speed === 'ultrafast') yield* speedUnsupported(conn.provider, req);
+    let serviceTier: string | undefined;
     const timeout = streamTimeout(conn, req.signal);
     try {
       const response = await postResponse(joinUrl(conn.baseUrl, `/model/${encodeURIComponent(req.model)}/${buffered ? 'converse' : 'converse-stream'}`), converseBody(conn, req), conn.headers, timeout.signal, conn.provider, conn.fetch);
@@ -36,6 +39,7 @@ export class ConverseAdapter implements ProviderAdapter {
         if (!Array.isArray(message?.content)) throw invalid('Converse response has no content');
         message.content.forEach((part, index) => { const block = asRecord(part); if (block) blocks.set(index, block); });
         stop = asString(data?.stopReason); usage = asRecord(data?.usage);
+        serviceTier = asString(asRecord(data?.serviceTier)?.type);
       } else {
         for await (const event of awsEvents(response, timeout.bump)) {
           const data = asRecord(event.data);
@@ -78,7 +82,7 @@ export class ConverseAdapter implements ProviderAdapter {
             }
             blocks.set(index, current);
           } else if (event.type === 'messageStop') stop = asString(data?.stopReason);
-          else if (event.type === 'metadata') usage = asRecord(data?.usage);
+          else if (event.type === 'metadata') { usage = asRecord(data?.usage); serviceTier = asString(asRecord(data?.serviceTier)?.type); }
         }
       }
       if (!stop) throw invalid('Converse stream ended without a stop reason');
@@ -103,6 +107,7 @@ export class ConverseAdapter implements ProviderAdapter {
       if (buffered && text) { firstTokenMs ??= Date.now() - started; yield { type: 'delta', text }; }
       yield { type: 'done', result: {
         text, toolCalls: toolCalls.length ? toolCalls : undefined,
+        ...(serviceTier ? { serviceTier } : {}),
         providerState: { provider: conn.provider, model: req.model, protocol: 'converse', content },
         finishReason: stop === 'max_tokens' ? 'length' : stop === 'guardrail_intervened' || stop === 'content_filtered' ? 'content_filter' : toolCalls.length ? 'tool' : 'stop',
         usage: converseUsage(usage),
@@ -140,8 +145,9 @@ function converseBody(conn: ResolvedConnection, req: ChatRequest): Record<string
     inferenceConfig: { maxTokens: req.maxTokens, temperature: req.temperature, topP: req.topP, stopSequences: req.stopSequences },
     toolConfig: req.tools?.length && req.toolChoice !== 'none' ? {
       tools: req.tools.map(tool => ({ toolSpec: { name: tool.name, description: tool.description, inputSchema: { json: tool.parameters } } })),
-      toolChoice: typeof req.toolChoice === 'object' ? { tool: { name: req.toolChoice.name } } : { auto: {} },
+      toolChoice: typeof req.toolChoice === 'object' ? { tool: { name: req.toolChoice.name } } : req.toolChoice === 'required' ? { any: {} } : { auto: {} },
     } : undefined,
+    serviceTier: req.speed && req.speed !== 'ultrafast' ? { type: { flex: 'flex', standard: 'default', fast: 'priority' }[req.speed] } : undefined,
   }, options);
 }
 

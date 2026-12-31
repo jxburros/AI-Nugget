@@ -37,6 +37,28 @@ function runAgent(opts) {
         },
     };
 }
+/** Typed as a full record so a setting added to ModelSettings cannot be forgotten here. */
+function modelSettings(opts) {
+    return {
+        temperature: opts.temperature,
+        maxTokens: opts.maxTokens,
+        topP: opts.topP,
+        topK: opts.topK,
+        seed: opts.seed,
+        frequencyPenalty: opts.frequencyPenalty,
+        presencePenalty: opts.presencePenalty,
+        stopSequences: opts.stopSequences,
+        speed: opts.speed,
+        reasoningEffort: opts.reasoningEffort,
+        includeReasoning: opts.includeReasoning,
+        verbosity: opts.verbosity,
+        parallelToolCalls: opts.parallelToolCalls,
+        logprobs: opts.logprobs,
+        endUserId: opts.endUserId,
+        providerOptions: opts.providerOptions,
+        promptCache: opts.promptCache,
+    };
+}
 async function* run(opts, resolveResult) {
     const messages = [...opts.messages];
     const maxSteps = opts.budget?.maxSteps ?? 8;
@@ -69,13 +91,7 @@ async function* run(opts, resolveResult) {
                 model: opts.model,
                 messages: requestMessages,
                 tools: toolMode === 'native' ? opts.tools : undefined,
-                temperature: opts.temperature,
-                maxTokens: opts.maxTokens,
-                topP: opts.topP,
-                stopSequences: opts.stopSequences,
-                reasoningEffort: opts.reasoningEffort,
-                providerOptions: opts.providerOptions,
-                promptCache: opts.promptCache,
+                ...modelSettings(opts),
                 mcpServers: opts.mcpServers,
                 signal: agentSignal.signal,
                 metadata: { ...opts.metadata, agentStep: step },

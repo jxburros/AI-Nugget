@@ -8,7 +8,7 @@ another copy of the SSE loop. `adapterFor(provider)` lives once, in
 
 | Engine | Providers | Streaming | Tools | JSON mode |
 |---|---|---|---|---|
-| `openaiChat` | `openai`, `azure-openai`, `openrouter`, `vercel`, `groq`, `deepseek`, `mistral`, `together`, `fireworks`, `cerebras`, `moonshot`, `meta`, `cohere`, `perplexity`, `lmstudio`, `llamacpp`, `vllm`, `openai-compat` | SSE + `stream_options.include_usage` | `tools`/`tool_calls` deltas | `response_format` (`json_schema` where supported, otherwise `json_object`) |
+| `openaiChat` | `openai`, `azure-openai`, `openrouter`, `vercel`, `groq`, `deepseek`, `mistral`, `together`, `fireworks`, `cerebras`, `moonshot`, `meta`, `cohere`, `perplexity`, `nebius`, `baseten`, `novita`, `siliconflow`, `digitalocean`, `byteplus`, `xiaomi`, `stepfun`, `lmstudio`, `llamacpp`, `vllm`, `openai-compat` | SSE + `stream_options.include_usage` | `tools`/`tool_calls` deltas | `response_format` (`json_schema` where supported, otherwise `json_object`) |
 | `anthropic` | `anthropic` | SSE (`content_block_delta`) | `tool_use` blocks (streamed) | native JSON schema on modern Claude; legacy forced-tool fallback |
 | `google` | `google` | SSE (`streamGenerateContent`) | `functionDeclarations` | `responseMimeType` |
 | `ollama` | `ollama` | NDJSON | native `tools` | `format: json` |
@@ -37,7 +37,7 @@ column before betting a production integration on a profile.
 |---|---|---|
 | **live-matrix configured** | Configured for `tests/live-smoke.test.ts` against the real endpoint in the scheduled live matrix (`.github/workflows/live-matrix.yml`), gated on a repo secret and explicit `*_SMOKE_MODEL` repository variable | `openai`, `anthropic`, `google`, `openrouter` |
 | **manual smoke available** | Live-smoke-able locally with a running server, but not in CI (needs a reachable local daemon) | `ollama`, `llamacpp`, `lmstudio`, `vllm` |
-| **mock-verified** | Engine behavior covered by the mocked contract suite; the profile's base URL, auth mode, and quirks are believed correct but not continuously checked against the live API | `groq`, `deepseek`, `mistral`, `together`, `fireworks`, `cerebras`, `moonshot`, `meta`, `vercel`, `cohere`, `perplexity` |
+| **mock-verified** | Engine behavior covered by the mocked contract suite; the profile's base URL, auth mode, and quirks are believed correct but not continuously checked against the live API | `groq`, `deepseek`, `mistral`, `together`, `fireworks`, `cerebras`, `moonshot`, `meta`, `vercel`, `cohere`, `perplexity`, `nebius`, `baseten`, `novita`, `siliconflow`, `digitalocean`, `byteplus`, `xiaomi`, `stepfun` |
 | **configuration-only** | No fixed endpoint to verify — behavior depends entirely on what you point it at | `azure-openai` (deployment-specific URL template), `openai-compat`, `open-responses` |
 
 The new `minimax`, `zai`, `dashscope`, `huggingface`, `deepinfra`, `sambanova`,
@@ -76,6 +76,21 @@ or an available smoke command alone is not evidence of a successful live run.
   `protocol: 'responses'` with `baseUrl: 'https://api.perplexity.ai/v1'` for the
   Agent API. There is no documented Orchestrator model listing.
 
+### Hosts added in 0.8.3 (checked against official docs 2026-12-31)
+
+| Profile | Base URL | Notes |
+|---|---|---|
+| `nebius` | `https://api.tokenfactory.nebius.com/v1` | Token Factory. Strict `json_schema`, stream usage, embeddings, `flex` tier (no priority tier), reasoning replay |
+| `baseten` | `https://inference.baseten.co/v1` | Model APIs only; a dedicated deployment needs its own `baseUrl`. Strict `json_schema`, stream usage, reasoning replay |
+| `novita` | `https://api.novita.ai/openai/v1` | Strict `json_schema`, stream usage, embeddings. Reasoning arrives inline (and is stripped to `reasoning` events) unless `providerOptions: { separate_reasoning: true }` |
+| `siliconflow` | `https://api.siliconflow.com/v1` | Mainland-China keys use `https://api.siliconflow.cn/v1`. `json_object` only. Thinking is set with `providerOptions` (`enable_thinking`, `thinking_budget`) |
+| `digitalocean` | `https://inference.do-ai.run/v1` | Serverless Inference; use a model access key, not a personal access token. Chat, Responses, embeddings |
+| `byteplus` | `https://ark.ap-southeast.bytepluses.com/api/v3` | ModelArk (ByteDance Seed). Reasoning replay covers `reasoning_content`; the optional `encrypted_content` is replayed only from buffered responses |
+| `xiaomi` | `https://api.xiaomimimo.com/v1` | MiMo. `json_object` only; `tool_choice` other than `auto` is ignored by the provider. Thinking is on/off through `providerOptions: { thinking: { type: 'disabled' } }`, not an effort level |
+| `stepfun` | `https://api.stepfun.ai/v1` | International platform. Strict `json_schema`, `reasoningEffort` per model |
+
+All eight list models at `/models` and are mock-verified, not live-verified.
+
 If a mock-verified provider drifts (a renamed base path, a new required header),
 the mocked suite will still pass. Report it as a bug with the provider name and
 the failing response — a profile row is cheap to fix.
@@ -98,7 +113,7 @@ interface ProviderCapabilities {
 
 Hosted cloud providers (`openai`, `azure-openai`, `openrouter`, `vercel`, `groq`,
 `deepseek`, `mistral`, `together`, `fireworks`, `cerebras`, `moonshot`, `meta`,
-`cohere`, `perplexity`, `anthropic`, `google`) ship
+`cohere`, `perplexity`, `anthropic`, `google`, and the 0.8.3 hosts above) ship
 `{ nativeTools: true, jsonMode: true, local: false, embeddable: false }`. Local
 runtimes (`lmstudio`, `llamacpp`, `vllm`, and the `openai-compat` escape hatch)
 ship the conservative `{ nativeTools: false, jsonMode: false, local: true,
@@ -155,6 +170,99 @@ Server Studio's stripper). Pass `new AIHandler({ stripInlineReasoning: false })`
 to receive the raw text instead. `stripReasoningBlocks(text)` and
 `createReasoningStripper()` are exported for text you buffered yourself.
 
+## Request settings
+
+Everything a call can carry as a setting lives on `ModelSettings`, which both
+`ChatRequest` and the agent loop's `AgentOptions` extend. Nothing is sent unless
+you set it.
+
+```ts
+await handler.chat(conn, {
+  model, messages,
+  reasoningEffort: 'high', speed: 'fast', verbosity: 'low', seed: 42,
+});
+```
+
+| Setting | Chat Completions | Responses | Anthropic | Google | Converse | Ollama |
+|---|---|---|---|---|---|---|
+| `temperature`, `topP` | yes | yes | Claude 4.6 and earlier | yes | yes | yes |
+| `maxTokens` | yes | yes | yes | yes | yes | yes |
+| `stopSequences` | yes | typed error | yes | yes | yes | yes |
+| `reasoningEffort` | yes | yes | yes | yes | typed error | yes |
+| `speed` | per profile | per profile | `fast` | `flex`, `standard`, `fast` | `flex`, `standard`, `fast` | — |
+| `includeReasoning` | — | summaries | yes | yes | — | — |
+| `verbosity` | `verbosity` | `text.verbosity` | — | — | — | — |
+| `topK` | `top_k` | — | Claude 4.6 and earlier | yes | — | yes |
+| `seed` | `seed` (`random_seed` on Mistral) | — | — | yes | — | yes |
+| `frequencyPenalty`, `presencePenalty` | yes | — | — | yes | — | yes |
+| `logprobs` | yes | yes | — | yes | — | yes |
+| `parallelToolCalls` | yes, with tools | yes, with tools | yes, with tools | — | — | — |
+| `endUserId` | `user` or `safety_identifier` | same | `metadata.user_id` | — | — | — |
+| `toolChoice: 'required'` | yes | yes | `any` | `ANY` | `any` | — |
+
+What happens when a setting does not apply:
+
+- **—** means the protocol has no field for it. The request goes out without the
+  setting and the stream carries
+  `{ type: 'context', kind: 'setting_unsupported', data: { provider, setting, reason } }`.
+- **yes** means the protocol has a field, not that every model accepts it.
+  OpenAI has no `top_k`, for example, and Perplexity refuses `seed`. Those come
+  back as the provider's own typed `invalid_request`.
+- A few providers accept a field and ignore it (DeepSeek and MiniMax do this with
+  the penalties). The nugget cannot detect that.
+
+`logprobs` results are normalized onto `ChatResult.logprobs` as
+`{ token, logprob, topLogprobs? }`. `endUserId` should be a hash or random ID,
+never a name or an email address.
+
+Settings only one provider has stay in `providerOptions`, sent as written:
+`prediction` and `web_search_options` (OpenAI), `inference_geo` and
+`output_config.task_budget` (Anthropic, the latter with its beta header),
+`safetySettings` and `generationConfig.mediaResolution` (Google), `min_p` and
+`repetition_penalty` (open-model hosts), `provider` routing (OpenRouter),
+`performanceConfig` (Converse), `options.num_ctx` and `keep_alive` (Ollama).
+On Responses, `providerOptions.reasoning` and `providerOptions.text` merge with
+the portable settings, so `{ reasoning: { mode: 'pro' } }` keeps your effort.
+
+### Speed
+
+`speed` trades price for latency. Faster tiers usually cost more; `flex` costs
+less and can queue or be refused when the provider is busy.
+
+| Provider | `flex` | `standard` | `fast` | `ultrafast` |
+|---|---|---|---|---|
+| `openai`, `openrouter` | `flex` | `default` | `priority` | `ultrafast` |
+| `azure-openai`, `azure-openai-v1` | — | `default` | `priority` | — |
+| `anthropic` | — | nothing sent | `speed: 'fast'` | — |
+| `google` | `flex` | `standard` | `priority` | — |
+| `bedrock` (all protocols) | `flex` | `default` | `priority` | — |
+| `meta`, `perplexity`, `fireworks`, `deepinfra`, `cerebras` | `flex` | `default` | `priority` | — |
+| `groq` | `flex` | `on_demand` | `performance` | — |
+| `mistral` | — | `standard_only` | `priority` | — |
+| `vercel` | gateway `flex` | nothing sent | gateway `priority` | `ultrafast` |
+| `nebius` | `flex` | `default` | — | — |
+| everything else | — | nothing sent | — | — |
+
+A dash emits `setting_unsupported` and runs at the account's default speed.
+Leaving `speed` unset is not the same as `standard`: unset follows your account
+or project default, which may itself be a paid tier.
+
+- **Check what you got.** A busy provider can serve a `fast` request at standard
+  speed and price. `ChatResult.serviceTier` holds the tier the provider reports,
+  in its own words (`priority`, `default`, `fast`, …). It is also on telemetry
+  records and is passed to the `pricing` hook, so costs can follow the real tier.
+- **Give `flex` time.** Providers suggest timeouts of ten minutes or more; the
+  nugget's default is two. Set `timeoutMs` on the connection.
+- **Access varies.** Tiers are limited to certain models and accounts (Groq's
+  `performance` is enterprise-only). A refusal is a typed error, never a silent
+  retry at another speed.
+- **Claude Opus 5** still needs a beta header for fast mode; it is added for you.
+- **Some hosts sell speed as a model ID**, not a setting: Fireworks Fast and
+  Ultra-fast routers, `kimi-…-highspeed`, `MiniMax-M4-Highspeed`,
+  `mimo-…-ultraspeed`. Pass that ID as `model`.
+- **Vertex** selects its tier with a request header, which you can set through
+  `Connection.headers`.
+
 ## Reasoning effort
 
 `ChatRequest.reasoningEffort` (`'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'`)
@@ -166,11 +274,12 @@ models reject the parameter outright, so the nugget never guesses.
 |---|---|---|---|
 | `openaiChat` | `reasoning_effort` | `'none'` | the word as-is |
 | `responses` | `reasoning.effort` | `'none'` | the word as-is |
-| `anthropic` (modern Claude) | `thinking: { type: 'adaptive' }` + `output_config.effort` | thinking disabled | `minimal` → `low`; others as-is (`xhigh`, `max` included) |
+| `anthropic` (Opus 4.7+ and every Claude 5) | `thinking: { type: 'adaptive' }` + `output_config.effort` | thinking disabled | `minimal` → `low`; others as-is (`xhigh`, `max` included) |
 | `anthropic` (older Claude) | `thinking` | `{ type: 'disabled' }` | `{ type: 'enabled', budget_tokens }` from `REASONING_BUDGET_TOKENS` (1 024 / 2 048 / 8 192 / 16 384 / 24 576 / 32 768); `max_tokens` is raised to fit when it would not, and `temperature`/`top_p` are dropped because Anthropic refuses them alongside thinking |
-| `google` (Gemini 3+) | `generationConfig.thinkingConfig.thinkingLevel` | `'minimal'` (Gemini 3 cannot fully disable thinking) | `minimal`/`low`/`medium`/`high`; `xhigh`/`max` → `high`. Level support varies by model (3 Pro: `low`/`high` only) |
+| `google` (Gemini 4, Helium) | `generationConfig.thinkingConfig.thinkingLevel` | `'low'` (`'minimal'` on Helium); thinking cannot be disabled | `minimal` → `low` except on Helium; `xhigh`/`max` → `xhigh`, or `high` on Carbon |
+| `google` (Gemini 3) | `generationConfig.thinkingConfig.thinkingLevel` | `'minimal'` (Gemini 3 cannot fully disable thinking) | `minimal`/`low`/`medium`/`high`; `xhigh`/`max` → `high`. Level support varies by model (3 Pro: `low`/`high` only) |
 | `google` (Gemini 2.x) | `generationConfig.thinkingConfig.thinkingBudget` | `0` | the same token tiers |
-| `ollama` | `think` | `false` | `true` (Ollama has no graded effort for most models) |
+| `ollama` | `think` | `false` | `true` (Ollama has no graded effort for most models); `gpt-oss` takes `low`/`medium`/`high` by name |
 
 `xhigh` and `max` are sent as-is to OpenAI-compatible providers. OpenAI GPT-5.2+
 accepts `xhigh`; Meta Muse, Kimi K3, DeepSeek, Z.AI and Groq (per model) accept
@@ -410,9 +519,11 @@ See `examples/model-picker.mjs` for a runnable reference.
 
 ## Anthropic compatibility
 
-As of 0.7.1, known Claude Opus 4.7/4.8, Opus/Sonnet 5/5.5, Haiku 5.5,
-Fable/Mythos 5/5.1 and Mythos Preview omit sampling parameters and use adaptive
-thinking plus `output_config.effort` when effort is requested. `minimal` maps to
+Claude Opus 4.7/4.8, Mythos Preview and every Claude 5 model omit sampling
+parameters and use adaptive thinking plus `output_config.effort` when effort is
+requested. Since 0.8.3 this is matched by generation, so a new 5.x release is
+covered without a library update; 0.8.2 and earlier sent Opus/Sonnet 5.6 and
+Fable/Mythos 5.2 the older `budget_tokens` format, which they reject. `minimal` maps to
 `low`. `none` rejects always-thinking models with a typed `invalid_request`;
 Sonnet 5.5 uses `between_tools` (no up-front thinking), and models that support
 thinking off use `disabled`. Native `providerOptions` can set exact thinking and
@@ -422,7 +533,7 @@ Modern JSON output with a supplied schema uses `output_config.format` and can
 coexist with tools. Supply an Anthropic-compatible JSON schema, including
 `additionalProperties: false` on objects. Schema-less JSON is instruction-only
 with a `json_mode_downgraded` context event. Legacy JSON keeps its forced-tool
-implementation. Explicit forced tools on Opus/Sonnet 5.5 and Fable/Mythos 5.1
+implementation. Explicit forced tools on Opus/Sonnet 5.5+ and Fable/Mythos 5.1+
 fail locally rather than silently becoming automatic tool selection.
 
 The engine classifies Anthropic SSE error events as typed failures (including

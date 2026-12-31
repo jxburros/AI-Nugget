@@ -1,6 +1,6 @@
 import { AIError } from '../../errors.js';
 import { withTimeout } from '../../transport.js';
-import type { ListModelsOptions, ContentPart, MediaOutput, ModelInfo, ResolvedConnection, StreamEvent } from '../../types.js';
+import type { ChatRequest, ListModelsOptions, ContentPart, MediaOutput, ModelInfo, ModelSettings, ResolvedConnection, StreamEvent, TokenLogprob } from '../../types.js';
 import type { ProviderProfile } from '../profiles.js';
 export declare function checkFrame(record: Record<string, unknown> | undefined, provider: string): void;
 export declare const DEFAULT_TIMEOUT_MS = 120000;
@@ -64,6 +64,14 @@ export declare function unsupportedPart(provider: string, part: ContentPart, det
 export declare function mediaFromUrl(type: MediaOutput['type'], url: string, fallbackMime: string): MediaOutput;
 /** Context event for a provider with no request-level prompt-cache control. */
 export declare function promptCacheUnsupported(provider: string): StreamEvent;
+/** Context event for a setting that was asked for but not sent. Never dropped in silence. */
+export declare function settingUnsupported(provider: string, setting: keyof ModelSettings | 'toolChoice', reason: string): StreamEvent;
+/** One {@link settingUnsupported} event per listed setting the caller actually set. */
+export declare function unsupportedSettings(provider: string, req: ChatRequest, protocol: string, settings: ReadonlyArray<keyof ModelSettings>): StreamEvent[];
+/** Event for a `speed` this provider has no tier for; `standard` needs none, it is what an untiered call gets. */
+export declare function speedUnsupported(provider: string, req: ChatRequest): StreamEvent[];
+/** `{ token, logprob, top_logprobs }` rows (Chat Completions, Responses, Ollama) as {@link TokenLogprob}s. */
+export declare function parseLogprobs(rows: unknown): TokenLogprob[];
 /** Typed failure when a protocol cannot hand MCP servers to the provider. */
 export declare function mcpUnsupported(provider: string, protocol: string): AIError;
 //# sourceMappingURL=base.d.ts.map

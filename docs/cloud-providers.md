@@ -21,6 +21,9 @@ No paid provider credentials were available for this release's local validation.
 | `vertex` | `cloud.project` and `cloud.location`, or explicit `baseUrl` | OpenAI-compatible chat on Google Cloud |
 | `azure-openai-v1` | Explicit resource URL ending in `/openai/v1` | Chat, Responses, embeddings, model listing where authorized |
 
+Hosts added later are listed in
+[providers.md](providers.md#hosts-added-in-083-checked-against-official-docs-2026-12-31).
+
 The original `azure-openai` profile still uses deployment URLs with `api-version`.
 Existing connections keep their wire protocol. Choose `protocol: 'responses'`
 or `protocol: 'converse'` explicitly. A profile is not a guarantee that every

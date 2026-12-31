@@ -115,8 +115,10 @@ export interface ChatRequest {
   topP?: number;
   responseFormat?: { type: 'text' } | { type: 'json'; schema?: object };
   tools?: ToolSchema[];           // native tool-calling where the provider/model
-  toolChoice?: 'auto' | 'none' | { name: string };   // supports it; see §7 fallback
+  toolChoice?: 'auto' | 'none' | 'required' | { name: string };   // supports it; see §7 fallback
   stopSequences?: string[];
+                                  // …plus every other `ModelSettings` field: speed,
+                                  // reasoningEffort, verbosity, seed, topK, … (docs/providers.md)
   signal?: AbortSignal;           // external cancellation (merged with timeout)
   metadata?: Record<string, unknown>;  // flows into telemetry untouched
 }

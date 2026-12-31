@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { adapterFor, allowlistPolicy, PROVIDER_PROFILES, profileFor } from '../src/index.js';
 import { applyAuth } from '../src/adapters/profiles.js';
+import { chatReq, jsonResponse, mockFetch, resolved } from './helpers.js';
 
 describe('provider profiles', () => {
   it('ships the documented v1 provider set and no grok/xai profile', () => {
-    const expected = ['openai', 'azure-openai', 'openrouter', 'groq', 'deepseek', 'mistral', 'together', 'fireworks', 'lmstudio', 'llamacpp', 'vllm', 'ollama', 'anthropic', 'google', 'openai-compat', 'minimax', 'zai', 'dashscope', 'huggingface', 'deepinfra', 'sambanova', 'nvidia', 'cloudflare', 'bedrock', 'vertex', 'azure-openai-v1'];
+    const expected = ['openai', 'azure-openai', 'openrouter', 'groq', 'deepseek', 'mistral', 'together', 'fireworks', 'lmstudio', 'llamacpp', 'vllm', 'ollama', 'anthropic', 'google', 'openai-compat', 'minimax', 'zai', 'dashscope', 'huggingface', 'deepinfra', 'sambanova', 'nvidia', 'cloudflare', 'bedrock', 'vertex', 'azure-openai-v1', 'nebius', 'baseten', 'novita', 'siliconflow', 'digitalocean', 'byteplus', 'xiaomi', 'stepfun'];
     for (const key of expected) expect(PROVIDER_PROFILES[key], key).toBeDefined();
     expect(PROVIDER_PROFILES['grok']).toBeUndefined();
     expect(PROVIDER_PROFILES['xai']).toBeUndefined();
@@ -89,6 +90,30 @@ describe('provider profiles', () => {
     expect(policy.checkModel('openai', 'gpt-5-mini')).toEqual({ allowed: true });
     expect(policy.checkModel('anthropic', 'claude-test')).toEqual({ allowed: false, reason: 'No models are allowed for provider anthropic' });
     expect(allowlistPolicy({ openai: ['*'] }).checkModel('openai', '__listModels__')).toEqual({ allowed: true });
+  });
+});
+
+describe('hosts added in 0.8.3', () => {
+  const body = async (provider: string, over = {}) => {
+    const { calls } = mockFetch(jsonResponse({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }));
+    await adapterFor(provider).chat(resolved(provider), chatReq({ maxTokens: 9, responseFormat: { type: 'json', schema: { type: 'object' } }, ...over }));
+    return calls[0]!.body as Record<string, unknown>;
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['nebius', 'max_completion_tokens', 'json_schema'], ['baseten', 'max_tokens', 'json_schema'], ['novita', 'max_tokens', 'json_schema'],
+    ['siliconflow', 'max_tokens', 'json_object'], ['digitalocean', 'max_completion_tokens', 'json_object'], ['byteplus', 'max_completion_tokens', 'json_object'],
+    ['xiaomi', 'max_completion_tokens', 'json_object'], ['stepfun', 'max_tokens', 'json_schema'],
+  ])('%s sends %s and %s', async (provider, limit, format) => {
+    expect(await body(provider)).toMatchObject({ [limit]: 9, response_format: { type: format } });
+    expect(profileFor(provider).capabilities).toEqual({ nativeTools: true, jsonMode: true, local: false, embeddable: false });
+  });
+
+  it.each(['nebius', 'baseten', 'byteplus', 'xiaomi'])('%s gets reasoning_content back on later turns', async provider => {
+    const content = [{ role: 'assistant', content: 'a', reasoning_content: 'why' }];
+    const sent = await body(provider, { messages: [{ role: 'assistant', content: 'a', providerState: { provider, model: 'test-model', protocol: 'chat-completions', content } }] });
+    expect(sent.messages).toEqual(content);
   });
 });
 

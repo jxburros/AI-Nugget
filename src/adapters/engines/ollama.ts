@@ -1,9 +1,9 @@
 import { AIError } from '../../errors.js';
 import { estimatedUsage } from '../../tokens.js';
 import { fetchJson, ndjsonLines, postResponse } from '../../transport.js';
-import type { ListModelsOptions, ChatMessage, ChatRequest, ChatResult, EmbedRequest, EmbedResult, ModelInfo, ProviderAdapter, ResolvedConnection, StreamEvent, ToolCall } from '../../types.js';
+import type { ListModelsOptions, ChatMessage, ChatRequest, ChatResult, EmbedRequest, EmbedResult, ModelInfo, ProviderAdapter, ResolvedConnection, StreamEvent, TokenLogprob, ToolCall } from '../../types.js';
 import { applyProviderOptions, asNumber, asRecord, asString, joinUrl, mapWithConcurrency, textFromMessages } from '../../util.js';
-import { DEFAULT_TIMEOUT_MS, checkFrame, validateEmbeddings, mcpUnsupported, parseArgs, promptCacheUnsupported, partBase64, partHasBytes, randomId, streamAnomaly, streamError, streamTimeout, unsupportedPart } from './base.js';
+import { DEFAULT_TIMEOUT_MS, checkFrame, validateEmbeddings, mcpUnsupported, parseArgs, parseLogprobs, settingUnsupported, speedUnsupported, promptCacheUnsupported, partBase64, partHasBytes, randomId, streamAnomaly, streamError, streamTimeout, unsupportedPart, unsupportedSettings } from './base.js';
 
 /** Max concurrent /api/show probes when listing models — enough to be fast, few enough to be polite to a local daemon. */
 const SHOW_CONCURRENCY = 6;
@@ -38,6 +38,10 @@ export class OllamaAdapter implements ProviderAdapter {
     yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
     if (req.mcpServers?.length) throw mcpUnsupported(conn.provider, 'chat');
     if (req.promptCache) yield promptCacheUnsupported(conn.provider);
+    yield* unsupportedSettings(conn.provider, req, 'The Ollama chat API', ['includeReasoning', 'verbosity', 'parallelToolCalls', 'endUserId']);
+    yield* speedUnsupported(conn.provider, req);
+    if (req.tools?.length && req.toolChoice && req.toolChoice !== 'auto') yield settingUnsupported(conn.provider, 'toolChoice', 'Ollama has no tool_choice; the model decides whether to call a tool.');
+    const logprobs: TokenLogprob[] = [];
     const timeout = streamTimeout(conn, req.signal);
     try {
       const res = await postResponse(joinUrl(conn.baseUrl, '/api/chat'), body(req), conn.headers, timeout.signal, conn.provider, conn.fetch);
@@ -45,6 +49,7 @@ export class OllamaAdapter implements ProviderAdapter {
         const record = asRecord(value);
         checkFrame(record, conn.provider);
         returnedModel = asString(record?.model) ?? returnedModel;
+        logprobs.push(...parseLogprobs(record?.logprobs));
         const message = asRecord(record?.message);
         const thinking = asString(message?.thinking);
         if (thinking) {
@@ -88,6 +93,7 @@ export class OllamaAdapter implements ProviderAdapter {
           provider: conn.provider, model: req.model, content: [{ thinking: thinkingText }],
         } } : {}),
         ...(returnedModel ? { returnedModel } : {}),
+        ...(logprobs.length ? { logprobs } : {}),
         finishReason: doneReason === 'length' ? 'length' : hasTools ? 'tool' : 'stop',
         usage: inputTokens !== undefined || outputTokens !== undefined ? { inputTokens, outputTokens, estimated: false } : estimatedUsage(textFromMessages(req.messages), text),
         timing: { firstTokenMs, totalMs: Date.now() - started },
@@ -207,15 +213,21 @@ function body(req: ChatRequest): Record<string, unknown> {
     model: req.model,
     messages: req.messages.map(message => toOllamaMessage(message, req.model)),
     stream: true,
-    options: { temperature: req.temperature, num_predict: req.maxTokens, top_p: req.topP, stop: req.stopSequences },
+    options: { temperature: req.temperature, num_predict: req.maxTokens, top_p: req.topP, top_k: req.topK, seed: req.seed, frequency_penalty: req.frequencyPenalty, presence_penalty: req.presencePenalty, stop: req.stopSequences },
+    logprobs: req.logprobs === undefined ? undefined : req.logprobs !== false,
+    top_logprobs: typeof req.logprobs === 'number' ? req.logprobs : undefined,
     format: req.responseFormat?.type === 'json' ? (req.responseFormat.schema ?? 'json') : undefined,
     tools: req.tools?.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } })),
   };
   // First-class reasoning effort → Ollama's `think` flag (reasoning arrives in
   // `message.thinking`, which this engine already routes to `reasoning` events).
   // Ollama has no graded effort for most models, so anything but `'none'` is
-  // `true`. Only sent when asked for: a model without thinking support rejects it.
-  if (req.reasoningEffort !== undefined) base.think = req.reasoningEffort !== 'none';
+  // `true`; gpt-oss is the documented exception and takes its level by name.
+  // Only sent when asked for: a model without thinking support rejects it.
+  if (req.reasoningEffort !== undefined) {
+    base.think = /^(?:[^/]+\/)?gpt-oss/.test(req.model) && ['low', 'medium', 'high'].includes(req.reasoningEffort)
+      ? req.reasoningEffort : req.reasoningEffort !== 'none';
+  }
   // providerOptions reaches Ollama's real request fields — `options.num_ctx`,
   // `options.num_keep`, top-level `keep_alive`, `think`, etc. `options` is
   // merged one level deep so num_ctx joins the samplers above rather than

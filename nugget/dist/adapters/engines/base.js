@@ -1,6 +1,6 @@
 import { AIError, classify, fromUnknown } from '../../errors.js';
 import { fetchJson, withTimeout } from '../../transport.js';
-import { asRecord, asString, joinUrl } from '../../util.js';
+import { asNumber, asRecord, asString, joinUrl } from '../../util.js';
 // Several gateways return a normal HTTP 200 and put the error inside a frame.
 export function checkFrame(record, provider) {
     if (!record?.error)
@@ -233,6 +233,35 @@ function dataUrlPayload(url) {
 /** Context event for a provider with no request-level prompt-cache control. */
 export function promptCacheUnsupported(provider) {
     return { type: 'context', kind: 'prompt_cache_unsupported', data: { provider, reason: 'This provider has no request-level prompt-cache control here; any caching it does is implicit.' } };
+}
+/** Context event for a setting that was asked for but not sent. Never dropped in silence. */
+export function settingUnsupported(provider, setting, reason) {
+    return { type: 'context', kind: 'setting_unsupported', data: { provider, setting, reason } };
+}
+/** One {@link settingUnsupported} event per listed setting the caller actually set. */
+export function unsupportedSettings(provider, req, protocol, settings) {
+    return settings.filter((name) => req[name] !== undefined)
+        .map((name) => settingUnsupported(provider, name, `${protocol} has no field for this setting; the request was sent without it.`));
+}
+/** Event for a `speed` this provider has no tier for; `standard` needs none, it is what an untiered call gets. */
+export function speedUnsupported(provider, req) {
+    if (!req.speed || req.speed === 'standard')
+        return [];
+    return [settingUnsupported(provider, 'speed', `No documented '${req.speed}' tier on this protocol; the request was sent at the account's default speed.`)];
+}
+/** `{ token, logprob, top_logprobs }` rows (Chat Completions, Responses, Ollama) as {@link TokenLogprob}s. */
+export function parseLogprobs(rows) {
+    if (!Array.isArray(rows))
+        return [];
+    return rows.flatMap((value) => {
+        const row = asRecord(value);
+        const token = asString(row?.token);
+        const logprob = asNumber(row?.logprob);
+        if (token === undefined || logprob === undefined)
+            return [];
+        const top = parseLogprobs(row?.top_logprobs);
+        return [{ token, logprob, ...(top.length ? { topLogprobs: top } : {}) }];
+    });
 }
 /** Typed failure when a protocol cannot hand MCP servers to the provider. */
 export function mcpUnsupported(provider, protocol) {

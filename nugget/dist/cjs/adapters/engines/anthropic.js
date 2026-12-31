@@ -54,10 +54,24 @@ class AnthropicAdapter {
         if (req.responseFormat?.type === 'json' && nativeJson && !req.responseFormat.schema) {
             yield { type: 'context', kind: 'json_mode_downgraded', data: { provider: conn.provider, reason: 'Claude native JSON outputs require a schema; using a JSON instruction without constrained decoding.' } };
         }
+        yield* (0, base_js_1.unsupportedSettings)(conn.provider, req, 'The Messages API', ['seed', 'frequencyPenalty', 'presencePenalty', 'verbosity', 'logprobs']);
+        if (req.speed !== 'fast')
+            yield* (0, base_js_1.speedUnsupported)(conn.provider, req);
+        if (nativeJson)
+            for (const name of ['temperature', 'topP', 'topK']) {
+                if (req[name] !== undefined)
+                    yield (0, base_js_1.settingUnsupported)(conn.provider, name, 'This Claude model rejects sampling parameters; the request was sent without it.');
+            }
+        if (req.includeReasoning !== undefined && !thinkingFor(req)) {
+            yield (0, base_js_1.settingUnsupported)(conn.provider, 'includeReasoning', 'Thinking is off for this request; set reasoningEffort to turn it on.');
+        }
+        let serviceTier;
         const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
             // The MCP connector is a beta: the header is added only when servers are sent.
-            const headers = req.mcpServers?.length ? withBeta(conn.headers, MCP_BETA) : conn.headers;
+            let headers = req.mcpServers?.length ? withBeta(conn.headers, MCP_BETA) : conn.headers;
+            if (req.speed === 'fast' && fastModeBeta(req.model))
+                headers = withBeta(headers, FAST_BETA);
             const res = await (0, transport_js_1.postResponse)(`${conn.baseUrl}/v1/messages`, body(req, jsonMode), headers, timeout.signal, conn.provider, conn.fetch);
             const contentType = res.headers.get('content-type') ?? '';
             if (!contentType.includes('text/event-stream')) {
@@ -66,6 +80,7 @@ class AnthropicAdapter {
                 if (!Array.isArray((0, util_js_1.asRecord)(data)?.content))
                     throw new errors_js_1.AIError('Missing Anthropic content', { kind: 'invalid_response', provider: conn.provider });
                 returnedModel = (0, util_js_1.asString)((0, util_js_1.asRecord)(data)?.model);
+                serviceTier = servedTier((0, util_js_1.asRecord)((0, util_js_1.asRecord)(data)?.usage));
                 const parsed = parseResponse(data);
                 const content = (0, util_js_1.asRecord)(data)?.content;
                 if (Array.isArray(content))
@@ -107,6 +122,7 @@ class AnthropicAdapter {
                     else if (type === 'message_start') {
                         returnedModel = (0, util_js_1.asString)((0, util_js_1.asRecord)(record.message)?.model);
                         const usage = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(record.message)?.usage);
+                        serviceTier = servedTier(usage) ?? serviceTier;
                         inputTokens = readUsage(usage, cache) ?? inputTokens;
                         outputTokens = (0, util_js_1.asNumber)(usage?.output_tokens) ?? outputTokens;
                     }
@@ -185,6 +201,7 @@ class AnthropicAdapter {
                             sawTerminal = true;
                         stopReason = (0, util_js_1.asString)(delta?.stop_reason) ?? stopReason;
                         const usage = (0, util_js_1.asRecord)(record.usage);
+                        serviceTier = servedTier(usage) ?? serviceTier;
                         outputTokens = (0, util_js_1.asNumber)(usage?.output_tokens) ?? outputTokens;
                         inputTokens = readUsage(usage, cache) ?? inputTokens;
                     }
@@ -199,6 +216,7 @@ class AnthropicAdapter {
             yield { type: 'done', result: {
                     text,
                     ...(returnedModel ? { returnedModel } : {}),
+                    ...(serviceTier ? { serviceTier } : {}),
                     providerState: { provider: conn.provider, model: req.model, content: [...responseBlocks.entries()].sort(([a], [b]) => a - b).map(([, block]) => block) },
                     toolCalls: hasTools ? emittedTools : undefined,
                     finishReason: mapStop(stopReason, hasTools),
@@ -244,6 +262,7 @@ function body(req, jsonMode) {
         max_tokens: req.maxTokens ?? 4096,
         temperature: req.temperature,
         top_p: req.topP,
+        top_k: req.topK,
         stop_sequences: req.stopSequences,
         system,
         messages: toAnthropicMessages(req.messages.filter((m) => m.role !== 'system'), req.model),
@@ -269,6 +288,11 @@ function body(req, jsonMode) {
             base.tool_choice = { type: 'auto' };
         else if (req.toolChoice === 'none')
             base.tool_choice = { type: 'none' };
+        else if (req.toolChoice === 'required')
+            base.tool_choice = { type: 'any' };
+        if (req.parallelToolCalls !== undefined && req.toolChoice !== 'none') {
+            base.tool_choice = { ...((0, util_js_1.asRecord)(base.tool_choice) ?? { type: 'auto' }), disable_parallel_tool_use: !req.parallelToolCalls };
+        }
     }
     if (req.reasoningEffort !== undefined) {
         // First-class reasoning effort → extended thinking. Anthropic requires
@@ -279,22 +303,28 @@ function body(req, jsonMode) {
             const none = req.reasoningEffort === 'none';
             if (none && alwaysThinking(req.model))
                 throw new errors_js_1.AIError('This Claude model cannot disable thinking; choose a reasoning effort instead.', { kind: 'invalid_request', provider: 'anthropic' });
-            base.thinking = { type: none ? (/^claude-sonnet-5-5(?:-|$)/.test(req.model) ? 'between_tools' : 'disabled') : 'adaptive' };
             base.output_config = { ...(0, util_js_1.asRecord)(base.output_config), effort: none ? 'low' : req.reasoningEffort === 'minimal' ? 'low' : req.reasoningEffort };
         }
-        else if (req.reasoningEffort === 'none') {
-            base.thinking = { type: 'disabled' };
-        }
-        else {
+        else if (req.reasoningEffort !== 'none') {
             const budget = util_js_1.REASONING_BUDGET_TOKENS[req.reasoningEffort];
             const maxTokens = typeof base.max_tokens === 'number' ? base.max_tokens : 4096;
             if (maxTokens <= budget)
                 base.max_tokens = budget + 1024;
-            base.thinking = { type: 'enabled', budget_tokens: budget };
             delete base.temperature;
             delete base.top_p;
+            delete base.top_k;
         }
     }
+    const thinking = thinkingFor(req);
+    if (thinking)
+        base.thinking = req.includeReasoning === undefined ? thinking : { ...thinking, display: req.includeReasoning ? 'summarized' : 'omitted' };
+    else if (req.reasoningEffort === 'none')
+        base.thinking = { type: betweenTools(req.model) ? 'between_tools' : 'disabled' };
+    // Unset and `standard` are the same thing here, and older models reject the field.
+    if (req.speed === 'fast')
+        base.speed = 'fast';
+    if (req.endUserId !== undefined)
+        base.metadata = { user_id: req.endUserId };
     // providerOptions carries Anthropic-native fields (`thinking`, `metadata`,
     // top-level `cache_control` extras, `service_tier`, …) without a release.
     if (req.promptCache) {
@@ -441,17 +471,40 @@ function mapStop(stop, hasTools) {
     return 'stop';
 }
 /** Models released after Opus 4.6 use adaptive effort and reject sampling knobs.
- * Unknown/custom IDs retain legacy behavior rather than guessing capabilities. */
+ * Covers every Claude 5 and later release, so a new minor version is never sent
+ * the retired `budget_tokens` shape. Other unknown/custom IDs keep legacy behavior. */
 function modernModel(model) {
-    return /^claude-(?:opus-(?:4-[78]|5(?:-5)?)|sonnet-5(?:-5)?|haiku-5-5|(?:fable|mythos)-5(?:-1)?|mythos-preview)(?:-\d{8}|-latest)?$/.test(model);
+    return /^claude-(?:opus-4-[78]|mythos-preview|(?:opus|sonnet|haiku|fable|mythos)-[5-9](?:-\d{1,2})?)(?:-\d{8}|-latest)?$/.test(model);
 }
 function alwaysThinking(model) {
-    return /^claude-(?:fable-|mythos-|opus-5-5(?:-|$))/.test(model);
+    return /^claude-(?:fable-|mythos-|opus-5-[5-9](?:-|$)|sonnet-5-[6-9](?:-|$))/.test(model);
 }
 function noForcedTools(model) {
-    return /^claude-(?:(?:opus|sonnet)-5-5(?:-|$)|(?:fable|mythos)-5-1(?:-|$))/.test(model);
+    return /^claude-(?:(?:opus|sonnet)-5-[5-9]|(?:fable|mythos)-5-[1-9])(?:-|$)/.test(model);
+}
+/** Sonnet 5.5 has no `disabled` thinking type; this is its closest setting. */
+function betweenTools(model) {
+    return /^claude-sonnet-5-5(?:-|$)/.test(model);
+}
+/** The thinking config a request turns on, or undefined when it leaves thinking off or unset. */
+function thinkingFor(req) {
+    if (req.reasoningEffort === 'none')
+        return undefined;
+    // Asking modern Claude for readable reasoning implies adaptive thinking.
+    if (modernModel(req.model))
+        return req.reasoningEffort !== undefined || req.includeReasoning ? { type: 'adaptive' } : undefined;
+    return req.reasoningEffort === undefined ? undefined : { type: 'enabled', budget_tokens: util_js_1.REASONING_BUDGET_TOKENS[req.reasoningEffort] };
 }
 const MCP_BETA = 'mcp-client-2025-11-20';
+const FAST_BETA = 'fast-mode-2026-02-01';
+/** Fast mode is generally available except on Opus 5, where it is still behind a beta header. */
+function fastModeBeta(model) {
+    return /^claude-opus-5(?:-\d{8}|-latest)?$/.test(model);
+}
+/** `usage.speed` names fast mode; `usage.service_tier` covers priority/standard/batch capacity. */
+function servedTier(usage) {
+    return usage?.speed === 'fast' ? 'fast' : (0, util_js_1.asString)(usage?.service_tier) ?? (0, util_js_1.asString)(usage?.speed);
+}
 /** Adds a beta flag to `anthropic-beta`, keeping any the caller already set. */
 function withBeta(headers, beta) {
     const name = Object.keys(headers).find((key) => key.toLowerCase() === 'anthropic-beta');

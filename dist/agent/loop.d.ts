@@ -1,7 +1,11 @@
 import type { AIHandler } from '../handler.js';
-import type { AIErrorKind, ChatMessage, ChatRequest, Connection, ReasoningEffort, StreamEvent, ToolCall, Usage } from '../types.js';
+import type { AIErrorKind, ChatMessage, ChatRequest, Connection, ModelSettings, StreamEvent, ToolCall, Usage } from '../types.js';
 import type { ToolSpec } from './tools.js';
-export interface AgentOptions {
+/**
+ * Every {@link ModelSettings} field (temperature, reasoningEffort, speed,
+ * providerOptions, …) is forwarded to each model turn, as on a plain chat call.
+ */
+export interface AgentOptions extends ModelSettings {
     handler: AIHandler;
     connection: Connection;
     model: string;
@@ -25,17 +29,6 @@ export interface AgentOptions {
      * `promptJson` default — so a capable local model isn't forced onto the fallback.
      */
     modelCapabilities?: string[];
-    /** Sampler/decoding options forwarded to every model turn (parity with a plain chat call). */
-    temperature?: number;
-    maxTokens?: number;
-    topP?: number;
-    stopSequences?: string[];
-    /** Reasoning effort forwarded to every turn — see {@link ChatRequest.reasoningEffort}. */
-    reasoningEffort?: ReasoningEffort;
-    /** Provider-native passthrough forwarded to every turn — see {@link ChatRequest.providerOptions}. */
-    providerOptions?: Record<string, unknown>;
-    /** Prompt-cache controls forwarded to every turn — see {@link ChatRequest.promptCache}. */
-    promptCache?: ChatRequest['promptCache'];
     /** Provider-hosted MCP servers forwarded to every turn — see {@link ChatRequest.mcpServers}. */
     mcpServers?: ChatRequest['mcpServers'];
     budget?: {

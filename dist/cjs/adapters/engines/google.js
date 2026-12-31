@@ -43,6 +43,11 @@ class GoogleAdapter {
             throw (0, base_js_1.mcpUnsupported)(conn.provider, 'generateContent');
         if (req.promptCache)
             yield (0, base_js_1.promptCacheUnsupported)(conn.provider);
+        yield* (0, base_js_1.unsupportedSettings)(conn.provider, req, 'generateContent', ['verbosity', 'parallelToolCalls', 'endUserId']);
+        if (req.speed === 'ultrafast')
+            yield* (0, base_js_1.speedUnsupported)(conn.provider, req);
+        let serviceTier;
+        const logprobs = [];
         // Gemini rejects `responseMimeType: application/json` combined with function
         // declarations, so `body()` drops JSON mode when tools are present. Surface
         // that downgrade instead of silently returning unstructured text.
@@ -103,7 +108,9 @@ class GoogleAdapter {
                     }
                 }
                 finish = (0, util_js_1.asString)((0, util_js_1.asRecord)(firstCandidate(record))?.finishReason) ?? finish;
+                logprobs.push(...candidateLogprobs(record));
                 const usage = (0, util_js_1.asRecord)(record?.usageMetadata);
+                serviceTier = (0, util_js_1.asString)(usage?.serviceTier) ?? (0, util_js_1.asString)(usage?.trafficType) ?? serviceTier;
                 inputTokens = (0, util_js_1.asNumber)(usage?.promptTokenCount) ?? inputTokens;
                 outputTokens = (0, util_js_1.asNumber)(usage?.candidatesTokenCount) ?? outputTokens;
                 reasoningTokens = (0, util_js_1.asNumber)(usage?.thoughtsTokenCount) ?? reasoningTokens;
@@ -117,6 +124,8 @@ class GoogleAdapter {
             yield { type: 'done', result: {
                     text,
                     ...(returnedModel ? { returnedModel } : {}),
+                    ...(serviceTier ? { serviceTier } : {}),
+                    ...(logprobs.length ? { logprobs } : {}),
                     ...(media.length ? { media } : {}),
                     providerState: { provider: conn.provider, model: req.model, content: [{ role: 'model', parts: modelParts }] },
                     toolCalls: hasTools ? toolCalls : undefined,
@@ -200,6 +209,12 @@ function body(req, provider) {
         generationConfig: {
             temperature: req.temperature,
             topP: req.topP,
+            topK: req.topK,
+            seed: req.seed,
+            frequencyPenalty: req.frequencyPenalty,
+            presencePenalty: req.presencePenalty,
+            responseLogprobs: req.logprobs === undefined ? undefined : req.logprobs !== false,
+            logprobs: typeof req.logprobs === 'number' ? req.logprobs : undefined,
             maxOutputTokens: req.maxTokens,
             stopSequences: req.stopSequences,
             responseMimeType: jsonMode ? 'application/json' : undefined,
@@ -210,19 +225,24 @@ function body(req, provider) {
         payload.systemInstruction = { parts: [{ text: systemText }] };
     if (req.tools?.length) {
         payload.tools = [{ functionDeclarations: req.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })) }];
-        const mode = req.toolChoice === 'none' ? 'NONE' : typeof req.toolChoice === 'object' ? 'ANY' : 'AUTO';
+        const mode = req.toolChoice === 'none' ? 'NONE' : typeof req.toolChoice === 'object' || req.toolChoice === 'required' ? 'ANY' : 'AUTO';
         const config = { mode };
         if (typeof req.toolChoice === 'object')
             config.allowedFunctionNames = [req.toolChoice.name];
         payload.toolConfig = { functionCallingConfig: config };
     }
-    if (req.reasoningEffort !== undefined) {
+    if (req.speed && req.speed !== 'ultrafast')
+        payload.serviceTier = req.speed === 'fast' ? 'priority' : req.speed;
+    if (req.reasoningEffort !== undefined || req.includeReasoning !== undefined) {
         // First-class reasoning effort. Gemini 3+ takes a discrete `thinkingLevel`
         // (sending it to 2.x, or sending both knobs, is a 400); 2.x takes a token
         // `thinkingBudget` where 0 disables thinking on models that allow it.
-        payload.generationConfig.thinkingConfig = thinkingLevelModel(req.model)
-            ? { thinkingLevel: THINKING_LEVEL[req.reasoningEffort] }
-            : { thinkingBudget: util_js_1.REASONING_BUDGET_TOKENS[req.reasoningEffort] };
+        payload.generationConfig.thinkingConfig = {
+            ...(req.reasoningEffort === undefined ? {} : thinkingLevelModel(req.model)
+                ? { thinkingLevel: thinkingLevel(req.model, req.reasoningEffort) }
+                : { thinkingBudget: util_js_1.REASONING_BUDGET_TOKENS[req.reasoningEffort] }),
+            ...(req.includeReasoning === undefined ? {} : { includeThoughts: req.includeReasoning }),
+        };
     }
     // providerOptions reaches Google-native fields: top-level `safetySettings`,
     // `cachedContent`, and `generationConfig` extras (`thinkingConfig`,
@@ -316,8 +336,22 @@ function keepPart(parts, part) {
 const SKIP_SIGNATURE = 'skip_thought_signature_validator';
 /** Gemini 3 and later use `thinkingLevel`; 2.x models use `thinkingBudget`. */
 function thinkingLevelModel(model) {
-    const major = /^(?:models\/)?gemini-(\d+)/.exec(model)?.[1];
-    return major !== undefined && Number(major) >= 3;
+    return geminiMajor(model) >= 3;
+}
+/** Major version from the model ID; the unnumbered `gemini-helium` takes the same levels as Gemini 4. */
+function geminiMajor(model) {
+    const name = model.replace(/^models\//, '');
+    return name.startsWith('gemini-helium') ? 4 : Number(/^gemini-(\d+)/.exec(name)?.[1] ?? 0);
+}
+/** Gemini 4 adds `xhigh` (except Carbon, which stops at `high`) and drops `minimal` (except Helium). */
+function thinkingLevel(model, effort) {
+    if (geminiMajor(model) >= 4) {
+        if ((effort === 'xhigh' || effort === 'max') && !/gemini-4-carbon/.test(model))
+            return 'xhigh';
+        if ((effort === 'none' || effort === 'minimal') && !/gemini-helium/.test(model))
+            return 'low';
+    }
+    return THINKING_LEVEL[effort];
 }
 /**
  * Effort → Gemini 3 `thinkingLevel`. Gemini 3 cannot fully disable thinking, so
@@ -365,6 +399,20 @@ function firstCandidate(record) {
 function candidateParts(record) {
     const content = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(firstCandidate(record))?.content);
     return Array.isArray(content?.parts) ? content.parts : [];
+}
+/** `logprobsResult`: chosen tokens, with the per-position alternatives when `logprobs` asked for them. */
+function candidateLogprobs(record) {
+    const result = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(firstCandidate(record))?.logprobsResult);
+    const rows = (value) => !Array.isArray(value) ? [] : value.flatMap((entry) => {
+        const token = (0, util_js_1.asString)((0, util_js_1.asRecord)(entry)?.token);
+        const logprob = (0, util_js_1.asNumber)((0, util_js_1.asRecord)(entry)?.logProbability);
+        return token === undefined || logprob === undefined ? [] : [{ token, logprob }];
+    });
+    const top = Array.isArray(result?.topCandidates) ? result.topCandidates : [];
+    return rows(result?.chosenCandidates).map((row, i) => {
+        const topLogprobs = rows((0, util_js_1.asRecord)(top[i])?.candidates);
+        return topLogprobs.length ? { ...row, topLogprobs } : row;
+    });
 }
 function mapFinish(finish, hasTools) {
     if (finish === 'MAX_TOKENS')
