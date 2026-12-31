@@ -3,6 +3,53 @@
 All notable changes to AI Nugget are recorded here. This project follows the
 phased build in `development-plan.md`; entries note which phase they advance.
 
+<!-- markdownlint-disable MD024 -->
+<!-- Historical entries can share a date and author. -->
+
+## 2026-12-31 - Claude — 0.8.3
+
+### Changed
+
+- `ChatRequest.speed` (`flex`/`standard`/`fast`/`ultrafast`) maps to each
+  provider's tier through a new `speeds` profile quirk (openai, azure, openrouter,
+  vercel, groq, mistral, cerebras, fireworks, deepinfra, meta, perplexity,
+  bedrock, nebius) and natively on Anthropic, Gemini and Converse. The served tier
+  is reported on `ChatResult.serviceTier`, `CallRecord.serviceTier` and to `pricing`.
+- New `ModelSettings` interface shared by `ChatRequest` and `AgentOptions`, adding
+  `topK`, `seed`, `frequencyPenalty`, `presencePenalty`, `verbosity`,
+  `includeReasoning`, `parallelToolCalls`, `logprobs` (returned on
+  `ChatResult.logprobs`) and `endUserId`. `toolChoice` accepts `'required'`.
+- A setting the protocol has no field for emits `setting_unsupported`. This now
+  also covers `temperature`/`topP` on modern Claude and tool choice on Ollama,
+  which were dropped without notice.
+- Fixed `reasoningEffort` and sampling parameters on Claude Opus/Sonnet 5.6 and
+  Fable/Mythos 5.2, which were sent the rejected legacy format. Modern Claude is
+  now matched by generation rather than a fixed list.
+- Gemini 4 effort levels (`xhigh`; no `minimal`), including the unnumbered
+  `gemini-helium`; graded `think` for `gpt-oss` on Ollama.
+- Responses merges `providerOptions.reasoning`/`text` with the portable settings.
+- The redactor's vendor-prefix coverage now includes any three-letter `?ai-` key
+  prefix.
+- Updated two lint-only development dependencies flagged by OSV
+  (GHSA-69rp-mmxg-f33g, GHSA-p9q2-3w37-w9wr).
+- Added `nebius`, `baseten`, `novita`, `siliconflow`, `digitalocean`, `byteplus`,
+  `xiaomi` and `stepfun` profiles, checked against official docs 2026-12-31.
+
+### Not completed
+
+- Live provider calls: no credentials available. All new profiles, tiers and
+  settings are mock-verified only.
+- Vertex tier selection uses a request header and is left to `Connection.headers`.
+- BytePlus `encrypted_content` is not replayed from streamed responses.
+
+### Notes
+
+- Feature Admission Test: the settings pass. They concern how a call is made,
+  tier spellings and beta headers are easy to get wrong per app, a refused or
+  downgraded tier must be visible, and they are optional fields plus quirks.
+- Validation: lint, build and `build:nugget` passed; 485 offline tests passed in
+  Node 22 and in Chromium; Steel Chat verification passed. Six live tests stayed gated.
+
 ## 2026-12-21 - Codex — 0.8.2
 
 ### Changed
@@ -19,9 +66,6 @@ phased build in `development-plan.md`; entries note which phase they advance.
 ### Notes
 
 - Lint, typecheck, build and vendorable build passed. Each of Node 20, 22, 24 and Chromium passed 402 offline tests. All eight standalone example packages passed verification and npm audit.
-
-<!-- markdownlint-disable MD024 -->
-<!-- Historical entries can share a date and author. -->
 
 ## 0.8.1 — 2026-12-20
 
@@ -1114,8 +1158,7 @@ contract suite + agent layer). Bumped `version` to `0.2.0`.
   classification, Retry-After, malformed frames, stream anomaly, first-token
   latency, usage normalization, and mid-stream abort.
 - Governance still ships **neutral** — no default block patterns; only the
-  `blocklistPolicy`/`allowlistPolicy`/`composePolicies` constructors. No
-  xAI/Grok profile is shipped, per the support policy in `design.md` §1.
+  `blocklistPolicy`/`allowlistPolicy`/`composePolicies` constructors.
 
 ### Release infrastructure migration — 2026-10-20
 

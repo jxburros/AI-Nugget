@@ -2,7 +2,7 @@
 
 <img src="assets/ai-nugget-logo.png" alt="AI Nugget official logo" width="180" />
 
-**Version 0.8.2** · [Audit and integration notes](docs/studio-audit.md) · [What's new in 0.8.0](#whats-new-in-080) · [What's changed in 0.7.x](#whats-changed-in-07x) · [Changelog](./CHANGELOG.md) · [Upgrading](./UPGRADING.md)
+**Version 0.8.3** · [Audit and integration notes](docs/studio-audit.md) · [What's new in 0.8.0](#whats-new-in-080) · [What's changed in 0.7.x](#whats-changed-in-07x) · [Changelog](./CHANGELOG.md) · [Upgrading](./UPGRADING.md)
 
 A small, zero-dependency, isomorphic TypeScript nugget for talking to AI model
 providers through one pipeline:
@@ -11,7 +11,7 @@ providers through one pipeline:
 policy → key resolution → beforeCall hook → concurrency/retry → provider adapter → redacted telemetry
 ```
 
-33 provider profiles over 6 protocol engines. Runs identically in Node, the
+41 provider profiles over 6 protocol engines. Runs identically in Node, the
 browser main thread, and Web Workers using only `fetch`, `ReadableStream`,
 `AbortController`, and `TextDecoder`. MIT licensed.
 
@@ -26,6 +26,23 @@ vault: apps choose models, own prompts, store secrets, and decide policy.
 > **Before you update,** either switch your model IDs, or pin the old endpoint
 > with `baseUrl: 'https://api.perplexity.ai'` on the connection. Details in
 > [UPGRADING](./UPGRADING.md#075--080).
+
+## What's new in 0.8.3
+
+- **Speed levels.** `speed: 'flex' | 'standard' | 'fast' | 'ultrafast'` on any
+  request, mapped to each provider's own tier. `result.serviceTier` reports the
+  tier you actually got, and the `pricing` hook sees it too
+  ([docs](docs/providers.md#speed)).
+- **More request settings** on chat calls and agent runs: `verbosity`,
+  `includeReasoning`, `topK`, `seed`, `frequencyPenalty`, `presencePenalty`,
+  `logprobs`, `parallelToolCalls`, `endUserId` and `toolChoice: 'required'`. One
+  a protocol cannot carry is reported, never dropped in silence
+  ([support table](docs/providers.md#request-settings)).
+- **Effort fixed on the newest models.** Claude Opus/Sonnet 5.6 and Fable/Mythos
+  5.2 rejected `reasoningEffort` and `temperature` requests from earlier
+  versions. Gemini 4 now gets its `xhigh` level.
+- **Eight new profiles:** `nebius`, `baseten`, `novita`, `siliconflow`,
+  `digitalocean`, `byteplus`, `xiaomi` and `stepfun`.
 
 ## What's new in 0.8.2
 
@@ -170,8 +187,9 @@ new AIHandler({
   neutral `GovernancePolicy` (`blocklistPolicy`/`allowlistPolicy`/`composePolicies`),
   `TelemetrySink`, and an optional `pricing` hook. `providerOptions` passes
   provider-native fields through without waiting for a library release;
-  `reasoningEffort` is one word for "how hard should the model think", mapped
-  per provider ([docs](./docs/providers.md#reasoning-effort)).
+  `reasoningEffort` and `speed` are one word each for "how hard should the model
+  think" and "how fast should it be served", mapped per provider
+  ([docs](./docs/providers.md#request-settings)).
 - **Agent layer** (`@jxburros/ai-nugget/agent`) — `defineTool`, `runAgent()`
   model↔tool loop over the full pipeline, streamed `AgentEvent`s, budgets with
   honest `stopReason`s, an `ApprovalGate` for side-effecting tools, and
@@ -179,7 +197,7 @@ new AIHandler({
 
 ## Anthropic compatibility
 
-Claude Opus/Sonnet/Haiku 5.5 requests omit unsupported sampling parameters.
+Claude 5 and Opus 4.7+ requests omit unsupported sampling parameters.
 Modern Claude JSON schemas use `output_config.format`; requests without a schema
 use a JSON instruction and emit `json_mode_downgraded`. Older models retain the
 forced-tool fallback. Explicit forced-tool choices on models that reject them

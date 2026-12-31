@@ -31,7 +31,6 @@ Build in this order, porting behavior (and tests) from the repos that already go
 
 - Write the shared **engine contract test suite first** (fixtures: happy path, streaming, buffered-despite-`stream:true`, native tool-call roundtrip, 401/429/500, malformed JSON, truncated stream, mid-stream abort), then implement the four protocol engines: `openaiChat` (SSE + tool_calls deltas), `anthropic` (SSE streaming and tool_use, incl. the forced-tool JSON mode — all new to the portfolio), `google` (raw fetch, streaming, functionDeclarations), `ollama` (native NDJSON + tools).
 - Build the **provider profile table** and its light per-profile tests (URL/auth/header construction, quirks, model-listing parse): `openai`, `azure-openai`, `openrouter` (attribution headers + rich `/models` metadata), `groq`, `deepseek`, `mistral`, `together`, `fireworks`, `lmstudio`, `llamacpp` (modelOptional + `/health`), `vllm`, `anthropic`, `google`, `ollama`, and the `openai-compat` escape hatch. Single `adapterFor()`.
-- Per the support policy: **no xAI/Grok profile** — not blocked, never shipped.
 - Wire fixtures from real recorded responses where possible (run against local Ollama and llama.cpp, and, with keys, one live call per cloud provider to capture current wire shapes — OpenRouter can cover several model families with one key).
 - Env-gated live smoke tests (`AI_HANDLER_LIVE=1`), never default-on.
 
@@ -71,7 +70,7 @@ Chosen first because it has the strongest test suite (`npm test` covers scorer, 
 
 ## Phase 5 — AI-Server-Studio (2 sessions)
 
-- Session A (backend transport): replace the four inline Ollama fetch sites and `cloud.ts:callCloudModel` with `handler.stream`; SSE route handlers transcribe `StreamEvent`s to the existing wire events (protocol unchanged for the frontend); cloud becomes streaming; the chat path gains timeout + retries; normalize `OLLAMA_BASE_URL` handling. Governance: **retire the hardcoded Grok patterns** (per the new portfolio stance) and route any model policy the app keeps through the handler's `GovernancePolicy` seam, so whatever policy exists is actually enforced on live inference. KeySource = the existing AES-GCM `provider_keys` store.
+- Session A (backend transport): replace the four inline Ollama fetch sites and `cloud.ts:callCloudModel` with `handler.stream`; SSE route handlers transcribe `StreamEvent`s to the existing wire events (protocol unchanged for the frontend); cloud becomes streaming; the chat path gains timeout + retries; normalize `OLLAMA_BASE_URL` handling. Governance: **retire the hardcoded block patterns** (per the new portfolio stance) and route any model policy the app keeps through the handler's `GovernancePolicy` seam, so whatever policy exists is actually enforced on live inference. KeySource = the existing AES-GCM `provider_keys` store.
 - Session B (telemetry + cleanup): TelemetrySink persisting per-message model tag/duration/usage (fills the local-telemetry gap); unify `isVisionModel`/`inferCapabilities`; fix or remove the unparsed `project_index_context` event; converge the project/personal stream parsers.
 - Per repo rules: both SSE emitter and parser change together; update `architecture.md` and `CHANGELOG.md`; browser + curl verification of streaming.
 
@@ -79,7 +78,7 @@ Chosen first because it has the strongest test suite (`npm test` covers scorer, 
 
 ## Phase 6 — Blobsmith (1–2 sessions)
 
-- Both `ai.ts` and `ai.worker.ts` import the shared handler; delete the duplicated provider code (worker keeps only its postMessage transport). Retries, queueing, and metering now apply on *both* paths. Governance: drop the hardcoded Grok patterns; keep the per-provider prefix **allowlist** as Blobsmith's own `allowlistPolicy(...)` config at the seam — now enforced everywhere, not just in the worker.
+- Both `ai.ts` and `ai.worker.ts` import the shared handler; delete the duplicated provider code (worker keeps only its postMessage transport). Retries, queueing, and metering now apply on *both* paths. Governance: drop the hardcoded block patterns; keep the per-provider prefix **allowlist** as Blobsmith's own `allowlistPolicy(...)` config at the seam — now enforced everywhere, not just in the worker.
 - Gains: abort + timeout (add a user-facing cancel), real streaming into the terminal overlay (replacing the faux typewriter), Anthropic JSON mode, configurable `maxTokens`.
 - Migrate `runReActAgentLoop` to `ai-handler/agent`: the three existing tools become `defineTool` specs; gains native tool-calling on capable models, schema-validated args, budgets, and cancellation (promptJson mode preserves behavior on local models without tool support).
 - KeySource = localStorage-backed `stored` refs; document the custody model honestly in README; note the passphrase-vault upgrade path as a future candidate (Phase-scope rule: don't build it unprompted).

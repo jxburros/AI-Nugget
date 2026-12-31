@@ -183,7 +183,7 @@ Follow the original `development-plan.md`, but start by hardening this local sca
    - OpenRouter metadata
    - Azure deployment URL template
 
-   Keep the support-policy decision from `design.md`: no shipped xAI/Grok profile and no default blocklist.
+   Keep the support-policy decision from `design.md`: no default blocklist.
 
 7. Finish the `AIHandler` pipeline
 

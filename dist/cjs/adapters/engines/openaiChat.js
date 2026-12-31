@@ -49,6 +49,11 @@ class OpenAIChatAdapter {
             throw (0, base_js_1.mcpUnsupported)(conn.provider, 'Chat Completions');
         if (req.promptCache && !this.profile.quirks?.promptCache)
             yield (0, base_js_1.promptCacheUnsupported)(conn.provider);
+        if (req.speed && !this.profile.quirks?.speeds?.[req.speed])
+            yield* (0, base_js_1.speedUnsupported)(conn.provider, req);
+        yield* (0, base_js_1.unsupportedSettings)(conn.provider, req, 'Chat Completions', ['includeReasoning']);
+        let serviceTier;
+        const logprobs = [];
         let cachedTokens;
         let reasoningTokens;
         let returnedModel;
@@ -91,11 +96,14 @@ class OpenAIChatAdapter {
                     throw new errors_js_1.AIError('Missing chat completion', { kind: 'invalid_response', provider: conn.provider });
                 }
                 returnedModel = (0, util_js_1.asString)(raw.model);
+                serviceTier = servedTier(raw);
                 reasoningTokens = (0, util_js_1.asNumber)((0, util_js_1.asRecord)((0, util_js_1.asRecord)(raw.usage)?.completion_tokens_details)?.reasoning_tokens);
                 firstTokenMs = Date.now() - started;
                 const parsed = parseOpenAiResponse(raw, req);
                 const choices = (0, util_js_1.asRecord)(raw)?.choices;
-                assistantState = (0, util_js_1.asRecord)((0, util_js_1.asRecord)(Array.isArray(choices) ? choices[0] : undefined)?.message);
+                const choice = (0, util_js_1.asRecord)(Array.isArray(choices) ? choices[0] : undefined);
+                assistantState = (0, util_js_1.asRecord)(choice?.message);
+                logprobs.push(...(0, base_js_1.parseLogprobs)((0, util_js_1.asRecord)(choice?.logprobs)?.content));
                 text = parsed.text;
                 toolCalls = parsed.toolCalls;
                 for (const item of parsed.media) {
@@ -123,6 +131,7 @@ class OpenAIChatAdapter {
                         continue;
                     (0, base_js_1.checkFrame)(record, conn.provider);
                     returnedModel = (0, util_js_1.asString)(record.model) ?? returnedModel;
+                    serviceTier = servedTier(record) ?? serviceTier;
                     const usage = (0, util_js_1.asRecord)(record.usage);
                     reasoningTokens = (0, util_js_1.asNumber)((0, util_js_1.asRecord)(usage?.completion_tokens_details)?.reasoning_tokens) ?? reasoningTokens;
                     inputTokens = (0, util_js_1.asNumber)(usage?.prompt_tokens) ?? inputTokens;
@@ -131,6 +140,7 @@ class OpenAIChatAdapter {
                     const choices = Array.isArray(record.choices) ? record.choices : [];
                     const choice = (0, util_js_1.asRecord)(choices[0]);
                     finish = (0, util_js_1.asString)(choice?.finish_reason) ?? finish;
+                    logprobs.push(...(0, base_js_1.parseLogprobs)((0, util_js_1.asRecord)(choice?.logprobs)?.content));
                     if (choice?.finish_reason)
                         sawTerminal = true;
                     const delta = (0, util_js_1.asRecord)(choice?.delta);
@@ -196,6 +206,10 @@ class OpenAIChatAdapter {
                 result.media = media;
             if (returnedModel)
                 result.returnedModel = returnedModel;
+            if (serviceTier)
+                result.serviceTier = serviceTier;
+            if (logprobs.length)
+                result.logprobs = logprobs;
             if (reasoningTokens !== undefined)
                 result.usage.reasoningTokens = reasoningTokens;
             if (cachedTokens !== undefined && !result.usage.estimated)
@@ -281,6 +295,30 @@ function openAiBody(req, profile, provider) {
     // asked for: non-reasoning models reject the parameter outright.
     if (req.reasoningEffort !== undefined)
         body.reasoning_effort = req.reasoningEffort;
+    // The remaining settings use the wire's common names. A provider that lacks
+    // one answers with its own typed 400, as with any other unknown field.
+    if (req.topK !== undefined)
+        body.top_k = req.topK;
+    if (req.seed !== undefined)
+        body[profile.quirks?.seedParam ?? 'seed'] = req.seed;
+    if (req.frequencyPenalty !== undefined)
+        body.frequency_penalty = req.frequencyPenalty;
+    if (req.presencePenalty !== undefined)
+        body.presence_penalty = req.presencePenalty;
+    if (req.verbosity !== undefined)
+        body.verbosity = req.verbosity;
+    if (req.logprobs !== undefined) {
+        body.logprobs = req.logprobs !== false;
+        if (typeof req.logprobs === 'number')
+            body.top_logprobs = req.logprobs;
+    }
+    // OpenAI rejects `parallel_tool_calls` on a request without tools.
+    if (req.parallelToolCalls !== undefined && req.tools?.length)
+        body.parallel_tool_calls = req.parallelToolCalls;
+    if (req.endUserId !== undefined)
+        body[profile.quirks?.endUserParam ?? 'user'] = req.endUserId;
+    if (req.speed)
+        Object.assign(body, profile.quirks?.speeds?.[req.speed]);
     // providerOptions carries OpenAI-native fields the nugget doesn't model
     // (`reasoning_effort`, `parallel_tool_calls`, `seed`, `logprobs`, …). `apiVersion`
     // is consumed by urlFor for Azure and stripped here so it never hits the body.
@@ -289,6 +327,11 @@ function openAiBody(req, profile, provider) {
     const { apiVersion, ...passthrough } = req.providerOptions ?? {};
     void apiVersion;
     return (0, util_js_1.applyProviderOptions)(body, Object.keys(passthrough).length ? passthrough : undefined);
+}
+/** The tier a response says it used: top-level `service_tier`, in `usage` (Mistral), or Vercel's gateway metadata. */
+function servedTier(record) {
+    return (0, util_js_1.asString)(record.service_tier) ?? (0, util_js_1.asString)((0, util_js_1.asRecord)(record.usage)?.service_tier)
+        ?? (0, util_js_1.asString)((0, util_js_1.asRecord)((0, util_js_1.asRecord)(record.provider_metadata)?.gateway)?.serviceTier);
 }
 function responseFormatFor(req, profile) {
     if (req.responseFormat?.type !== 'json')

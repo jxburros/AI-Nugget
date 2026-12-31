@@ -1,3 +1,4 @@
+import type { RequestSpeed } from '../types.js';
 export type EngineName = 'openaiChat' | 'responses' | 'converse' | 'anthropic' | 'google' | 'ollama';
 export type AuthMode = 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'api-key-header' | 'none';
 /**
@@ -58,6 +59,15 @@ export interface ProviderProfile {
          * request carries none and a `prompt_cache_unsupported` event is emitted.
          */
         promptCache?: boolean;
+        /**
+         * Request-body fragment that selects each {@link RequestSpeed}. A speed
+         * missing here is not sent and emits `setting_unsupported`.
+         */
+        speeds?: Partial<Record<RequestSpeed, Record<string, unknown>>>;
+        /** Body field for `ChatRequest.seed` (default `seed`). */
+        seedParam?: 'seed' | 'random_seed';
+        /** Body field for `ChatRequest.endUserId` (default `user`). */
+        endUserParam?: 'user' | 'safety_identifier';
     };
     listModelsPath?: string;
     healthPath?: string;
@@ -69,7 +79,7 @@ export interface ProviderProfile {
  * type `Connection.provider` so IDEs autocomplete valid names and typos are a
  * compile error rather than a silent fall-through to `openai-compat`.
  */
-export type KnownProvider = 'openai' | 'azure-openai' | 'openrouter' | 'groq' | 'deepseek' | 'mistral' | 'together' | 'fireworks' | 'cerebras' | 'moonshot' | 'meta' | 'vercel' | 'cohere' | 'perplexity' | 'lmstudio' | 'llamacpp' | 'vllm' | 'ollama' | 'anthropic' | 'google' | 'minimax' | 'zai' | 'dashscope' | 'huggingface' | 'deepinfra' | 'sambanova' | 'nvidia' | 'cloudflare' | 'bedrock' | 'vertex' | 'azure-openai-v1' | 'open-responses' | 'openai-compat';
+export type KnownProvider = 'openai' | 'azure-openai' | 'openrouter' | 'groq' | 'deepseek' | 'mistral' | 'together' | 'fireworks' | 'cerebras' | 'moonshot' | 'meta' | 'vercel' | 'cohere' | 'perplexity' | 'lmstudio' | 'llamacpp' | 'vllm' | 'ollama' | 'anthropic' | 'google' | 'minimax' | 'zai' | 'dashscope' | 'huggingface' | 'deepinfra' | 'sambanova' | 'nvidia' | 'cloudflare' | 'bedrock' | 'vertex' | 'azure-openai-v1' | 'nebius' | 'baseten' | 'novita' | 'siliconflow' | 'digitalocean' | 'byteplus' | 'xiaomi' | 'stepfun' | 'open-responses' | 'openai-compat';
 export declare const PROVIDER_PROFILES: Record<KnownProvider, ProviderProfile> & Record<string, ProviderProfile>;
 export declare function profileFor(provider: string, baseUrl?: string): ProviderProfile;
 export declare function applyAuth(profile: ProviderProfile, apiKey: string | null, headers: Record<string, string>): Record<string, string>;

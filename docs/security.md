@@ -27,8 +27,8 @@ page is the honest list of which.
 
 1. **Prefixed formats** — `sk-`, `sk-ant-`, `AIza`, `gsk_`, `ghp_`,
    `github_pat_`, `glpat-`, `xox[baprs]-`, `AKIA`/`ASIA`, `SG.`, `pk_live_`,
-   `rk_live_`, `hf_`, `nvapi-`, `xai-`, PEM private-key blocks, JWTs, and a
-   generic `Bearer <token>`. A match here is unambiguous.
+   `rk_live_`, `hf_`, `nvapi-`, three-letter `?ai-` prefixes, PEM private-key
+   blocks, JWTs, and a generic `Bearer <token>`. A match here is unambiguous.
 2. **Labeled unprefixed values** — an Azure OpenAI `api-key`, an AWS *secret*
    access key, a `client_secret`, a bare session token: these have no
    distinctive prefix, so they are matched by the **label** that precedes them

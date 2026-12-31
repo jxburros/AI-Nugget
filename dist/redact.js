@@ -8,7 +8,8 @@ export const SECRET_PATTERNS = [
     /sk-ant-[A-Za-z0-9_-]{20,}/g,
     /AIza[0-9A-Za-z_-]{20,}/g,
     /gsk_[0-9A-Za-z_-]{20,}/g,
-    /xai-[0-9A-Za-z_-]{20,}/g,
+    // Vendors whose keys start with their own three-letter `?ai-` name.
+    /(?<![0-9A-Za-z])[a-z]ai-[0-9A-Za-z_-]{20,}/g,
     /hf_[0-9A-Za-z]{20,}/g,
     /nvapi-[0-9A-Za-z_-]{20,}/g,
     /ghp_[0-9A-Za-z_]{20,}/g,

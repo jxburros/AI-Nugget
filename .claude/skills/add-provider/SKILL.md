@@ -44,8 +44,9 @@ Available `quirks`: `keyOptional`, `modelOptional`, `urlTemplate`,
 `maxTokensParam: 'max_tokens' | 'max_completion_tokens'`, `supportsJsonSchema`,
 `preserveAssistantState` (replay reasoning/tool state; required where the
 provider rejects a tool history without earlier `reasoning_content`),
-`promptCache` (OpenAI-family `prompt_cache_key`/retention fields), and
-`embeddings`. A profile may also set `defaultProtocol: 'responses'` for servers
+`promptCache` (OpenAI-family `prompt_cache_key`/retention fields),
+`speeds` (the body fragment behind each `ChatRequest.speed`; list only tiers the
+provider documents), `seedParam`, `endUserParam`, and `embeddings`. A profile may also set `defaultProtocol: 'responses'` for servers
 whose native surface is the Responses API (see `open-responses`).
 Only set `supportsUsageInStream` when the server actually accepts
 `stream_options.include_usage` — local servers that don't must never receive it.
@@ -99,9 +100,6 @@ changing behavior in silence.
 
 ## Policy boundaries
 
-- **Grok/xAI is intentionally neither blocked nor integrated.** Users can point
-  `openai-compat` at any endpoint; that is their configuration, not a supported
-  profile. Do not add it.
 - Do not bake provider blocklists/allowlists into the library — governance is
   the app's seam (`blocklistPolicy` / `allowlistPolicy`), never a library default.
 

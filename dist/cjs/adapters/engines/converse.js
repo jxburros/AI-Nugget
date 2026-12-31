@@ -35,6 +35,10 @@ class ConverseAdapter {
             throw (0, base_js_1.mcpUnsupported)(conn.provider, 'Converse');
         if (req.promptCache)
             yield (0, base_js_1.promptCacheUnsupported)(conn.provider);
+        yield* (0, base_js_1.unsupportedSettings)(conn.provider, req, 'Converse (outside providerOptions.additionalModelRequestFields)', ['topK', 'seed', 'frequencyPenalty', 'presencePenalty', 'includeReasoning', 'verbosity', 'parallelToolCalls', 'logprobs', 'endUserId']);
+        if (req.speed === 'ultrafast')
+            yield* (0, base_js_1.speedUnsupported)(conn.provider, req);
+        let serviceTier;
         const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
             const response = await (0, transport_js_1.postResponse)((0, util_js_1.joinUrl)(conn.baseUrl, `/model/${encodeURIComponent(req.model)}/${buffered ? 'converse' : 'converse-stream'}`), converseBody(conn, req), conn.headers, timeout.signal, conn.provider, conn.fetch);
@@ -47,6 +51,7 @@ class ConverseAdapter {
                     blocks.set(index, block); });
                 stop = (0, util_js_1.asString)(data?.stopReason);
                 usage = (0, util_js_1.asRecord)(data?.usage);
+                serviceTier = (0, util_js_1.asString)((0, util_js_1.asRecord)(data?.serviceTier)?.type);
             }
             else {
                 for await (const event of (0, awsEventStream_js_1.awsEvents)(response, timeout.bump)) {
@@ -101,8 +106,10 @@ class ConverseAdapter {
                     }
                     else if (event.type === 'messageStop')
                         stop = (0, util_js_1.asString)(data?.stopReason);
-                    else if (event.type === 'metadata')
+                    else if (event.type === 'metadata') {
                         usage = (0, util_js_1.asRecord)(data?.usage);
+                        serviceTier = (0, util_js_1.asString)((0, util_js_1.asRecord)(data?.serviceTier)?.type);
+                    }
                 }
             }
             if (!stop)
@@ -135,6 +142,7 @@ class ConverseAdapter {
             }
             yield { type: 'done', result: {
                     text, toolCalls: toolCalls.length ? toolCalls : undefined,
+                    ...(serviceTier ? { serviceTier } : {}),
                     providerState: { provider: conn.provider, model: req.model, protocol: 'converse', content },
                     finishReason: stop === 'max_tokens' ? 'length' : stop === 'guardrail_intervened' || stop === 'content_filtered' ? 'content_filter' : toolCalls.length ? 'tool' : 'stop',
                     usage: converseUsage(usage),
@@ -183,8 +191,9 @@ function converseBody(conn, req) {
         inferenceConfig: { maxTokens: req.maxTokens, temperature: req.temperature, topP: req.topP, stopSequences: req.stopSequences },
         toolConfig: req.tools?.length && req.toolChoice !== 'none' ? {
             tools: req.tools.map(tool => ({ toolSpec: { name: tool.name, description: tool.description, inputSchema: { json: tool.parameters } } })),
-            toolChoice: typeof req.toolChoice === 'object' ? { tool: { name: req.toolChoice.name } } : { auto: {} },
+            toolChoice: typeof req.toolChoice === 'object' ? { tool: { name: req.toolChoice.name } } : req.toolChoice === 'required' ? { any: {} } : { auto: {} },
         } : undefined,
+        serviceTier: req.speed && req.speed !== 'ultrafast' ? { type: { flex: 'flex', standard: 'default', fast: 'priority' }[req.speed] } : undefined,
     }, options);
 }
 function parts(message) {

@@ -79,30 +79,68 @@ export interface ToolSchema {
  * Ollama `think`. `'none'` disables reasoning where the provider allows it;
  * `'xhigh'` and `'max'` reach the deepest tiers of providers that have them
  * (OpenAI GPT-5.2+, Claude adaptive effort, Meta Muse, Kimi K3) and are sent
- * as-is, so a provider without them answers with an honest 400.
+ * as-is, so a provider without them answers with an honest 400. Gemini tops out
+ * at its model's highest `thinkingLevel`.
  * Unset means the provider's own default — the nugget never sends the knob
  * unasked, because non-reasoning models reject it.
  */
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-export interface ChatRequest {
-  model: string;
-  messages: ChatMessage[];
+/**
+ * How fast the provider should serve a call, trading price for latency. One
+ * vocabulary over each provider's own tier field (see `docs/providers.md`,
+ * "Speed"): `'flex'` is cheaper and slower, `'standard'` pins the normal tier,
+ * `'fast'` is the priority/fast tier, `'ultrafast'` the tier above it. Faster
+ * tiers usually cost more. Unset sends nothing: the account default applies.
+ */
+export type RequestSpeed = 'flex' | 'standard' | 'fast' | 'ultrafast';
+
+/**
+ * Settings a model call can carry, shared by {@link ChatRequest} and the agent
+ * loop's `AgentOptions`. Each is sent only when set. A setting the protocol has
+ * no field for is left out and reported as a `setting_unsupported` context
+ * event; one the protocol has but the model refuses is the provider's own typed
+ * `invalid_request`. A native value in `providerOptions` wins on collision.
+ */
+export interface ModelSettings {
   temperature?: number;
   maxTokens?: number;
   topP?: number;
+  /** Sample only from the K most likely tokens. */
+  topK?: number;
+  /** Best-effort deterministic sampling. */
+  seed?: number;
+  /** Penalize tokens by how often they already appeared (typically -2 to 2). */
+  frequencyPenalty?: number;
+  /** Penalize tokens that already appeared at all (typically -2 to 2). */
+  presencePenalty?: number;
+  stopSequences?: string[];
+  /** Serving speed / price tier — see {@link RequestSpeed}. `ChatResult.serviceTier` reports what was used. */
+  speed?: RequestSpeed;
   /**
    * Reasoning effort for thinking-capable models — see {@link ReasoningEffort}.
    * A provider-native value in `providerOptions` (e.g. `reasoning_effort`,
    * `thinking`, `thinkingConfig`, `think`) wins over this on collision.
    */
   reasoningEffort?: ReasoningEffort;
-  responseFormat?: { type: 'text' } | { type: 'json'; schema?: object };
-  tools?: ToolSchema[];
-  toolChoice?: 'auto' | 'none' | { name: string };
-  stopSequences?: string[];
-  signal?: AbortSignal;
-  metadata?: Record<string, unknown>;
+  /**
+   * Ask for readable reasoning (`{ type: 'reasoning' }` events) from protocols
+   * that withhold it by default: Responses summaries, Claude `thinking.display`,
+   * Gemini `includeThoughts`. `false` asks Claude and Gemini to omit it.
+   */
+  includeReasoning?: boolean;
+  /** How long and detailed answers should be, independent of reasoning (OpenAI-family models). */
+  verbosity?: 'low' | 'medium' | 'high';
+  /** `false` limits the model to one tool call per turn. Sent only with `tools`. */
+  parallelToolCalls?: boolean;
+  /** Return token log probabilities on `ChatResult.logprobs`; a number also asks for that many alternatives per token. */
+  logprobs?: boolean | number;
+  /**
+   * Stable, opaque ID of the app's end user, for the provider's abuse detection
+   * (OpenAI `safety_identifier`, Anthropic `metadata.user_id`, `user` elsewhere).
+   * Send a hash or random ID, never a name or an email address.
+   */
+  endUserId?: string;
   /**
    * Provider-native request fields the nugget does not model as first-class
    * options — an escape hatch so a caller can reach a capability without waiting
@@ -110,7 +148,7 @@ export interface ChatRequest {
    * shallow at the top level, and one level deep into the provider's own nested
    * option container (Ollama `options`, Google `generationConfig`). Examples:
    * `{ options: { num_ctx: 8192 }, keep_alive: '30m' }` (Ollama),
-   * `{ reasoning_effort: 'high' }` (OpenAI), `{ thinking: { type: 'enabled' } }`
+   * `{ prediction: {...} }` (OpenAI), `{ inference_geo: 'us' }`
    * (Anthropic), `{ safetySettings: [...] }` (Google). Values here win over the
    * nugget's own fields on a key collision, so use with care.
    */
@@ -123,6 +161,17 @@ export interface ChatRequest {
    * no request-level control emit a `prompt_cache_unsupported` context event.
    */
   promptCache?: { key?: string; retention?: 'default' | 'extended' };
+}
+
+export interface ChatRequest extends ModelSettings {
+  model: string;
+  messages: ChatMessage[];
+  responseFormat?: { type: 'text' } | { type: 'json'; schema?: object };
+  tools?: ToolSchema[];
+  /** `'required'` makes the model call at least one tool; `{ name }` forces that one. */
+  toolChoice?: 'auto' | 'none' | 'required' | { name: string };
+  signal?: AbortSignal;
+  metadata?: Record<string, unknown>;
   /**
    * Remote MCP servers the *provider* connects to and calls on the model's
    * behalf (Anthropic MCP connector, Responses `mcp` tools). Tokens enter
@@ -233,6 +282,14 @@ export interface ChatResult {
   returnedModel?: string;
   /** Provider request identifier, when available. */
   requestId?: string;
+  /**
+   * Tier the provider says it served, in its own words (`priority`, `flex`,
+   * `default`, Anthropic `fast`). Compare it with the requested `speed`:
+   * providers may serve a busy fast request at standard speed and price.
+   */
+  serviceTier?: string;
+  /** Token log probabilities, when `logprobs` was requested and returned. */
+  logprobs?: TokenLogprob[];
   text: string;
   /** Provider rate-limit headers from the final attempt, normalized. */
   rateLimit?: RateLimitInfo;
@@ -246,6 +303,13 @@ export interface ChatResult {
   model: string;
   source: ModelSource;
   raw?: unknown;
+}
+
+/** Log probability of one output token, with the most likely alternatives when requested. */
+export interface TokenLogprob {
+  token: string;
+  logprob: number;
+  topLogprobs?: Array<{ token: string; logprob: number }>;
 }
 
 export interface ModelSource {
@@ -375,6 +439,8 @@ export interface CallInfo {
 
 export interface CallRecord {
   returnedModel?: string;
+  /** Tier the provider reported serving — see {@link ChatResult.serviceTier}. */
+  serviceTier?: string;
   requestId?: string;
   callId: string;
   connectionId: string;

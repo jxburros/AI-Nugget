@@ -47,7 +47,8 @@ export interface HandlerOptions {
     pricing?(info: {
         provider: string;
         model: string;
-        usage: Usage;
+        usage: Usage; /** Tier the provider reported serving, when it did — fast and flex tiers bill differently. */
+        serviceTier?: string;
     }): number | undefined;
 }
 /** Test seam: reset the once-per-process startup notice. */

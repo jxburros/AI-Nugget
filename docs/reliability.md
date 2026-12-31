@@ -136,6 +136,25 @@ Usage reports the effect: `usage.cachedInputTokens` (served from cache) and
 Explicit per-block breakpoints remain available through `providerOptions` or
 content-level provider fields.
 
+## Speed tiers, timeouts and cost
+
+`ChatRequest.speed` picks a provider's flex, standard or fast tier; see
+[Speed](./providers.md#speed) for the mapping. Two reliability consequences:
+
+- `flex` requests can wait minutes for capacity. Raise `timeoutMs` (default
+  120 s) or they will be reported as `timeout` and retried. A 429 or 503 from a
+  full flex tier is retried like any other; the nugget never moves a call to a
+  different tier on its own.
+- Billing follows the tier the provider served. Price calls from
+  `serviceTier`, not from the speed you asked for:
+
+```ts
+new AIHandler({ keySource, pricing: ({ model, usage, serviceTier }) =>
+  estimate(model, usage) * (serviceTier === 'priority' ? 2 : serviceTier === 'flex' ? 0.5 : 1) });
+```
+
+The multipliers above are placeholders. Rates live in your app, not the library.
+
 ## Concurrency and rate limits are per-instance
 
 `limits: { maxConcurrent, minIntervalMs }` is enforced by an **in-memory queue

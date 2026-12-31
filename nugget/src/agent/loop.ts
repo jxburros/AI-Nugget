@@ -2,12 +2,16 @@ import { profileFor } from '../adapters/profiles.js';
 import { AIError } from '../errors.js';
 import { mergeUsage } from '../tokens.js';
 import type { AIHandler } from '../handler.js';
-import type { AIErrorKind, ProviderState, ChatMessage, ChatRequest, Connection, ReasoningEffort, StreamEvent, ToolCall, Usage } from '../types.js';
+import type { AIErrorKind, ProviderState, ChatMessage, ChatRequest, Connection, ModelSettings, StreamEvent, ToolCall, Usage } from '../types.js';
 import { asRecord, sleep } from '../util.js';
 import type { ToolSpec } from './tools.js';
 import { validateToolInput } from './tools.js';
 
-export interface AgentOptions {
+/**
+ * Every {@link ModelSettings} field (temperature, reasoningEffort, speed,
+ * providerOptions, …) is forwarded to each model turn, as on a plain chat call.
+ */
+export interface AgentOptions extends ModelSettings {
   handler: AIHandler;
   connection: Connection;
   model: string;
@@ -31,17 +35,6 @@ export interface AgentOptions {
    * `promptJson` default — so a capable local model isn't forced onto the fallback.
    */
   modelCapabilities?: string[];
-  /** Sampler/decoding options forwarded to every model turn (parity with a plain chat call). */
-  temperature?: number;
-  maxTokens?: number;
-  topP?: number;
-  stopSequences?: string[];
-  /** Reasoning effort forwarded to every turn — see {@link ChatRequest.reasoningEffort}. */
-  reasoningEffort?: ReasoningEffort;
-  /** Provider-native passthrough forwarded to every turn — see {@link ChatRequest.providerOptions}. */
-  providerOptions?: Record<string, unknown>;
-  /** Prompt-cache controls forwarded to every turn — see {@link ChatRequest.promptCache}. */
-  promptCache?: ChatRequest['promptCache'];
   /** Provider-hosted MCP servers forwarded to every turn — see {@link ChatRequest.mcpServers}. */
   mcpServers?: ChatRequest['mcpServers'];
   budget?: {
@@ -129,6 +122,29 @@ export function runAgent(opts: AgentOptions): AsyncIterable<AgentEvent> & { resu
   };
 }
 
+/** Typed as a full record so a setting added to ModelSettings cannot be forgotten here. */
+function modelSettings(opts: AgentOptions): { [K in keyof Required<ModelSettings>]: ModelSettings[K] } {
+  return {
+    temperature: opts.temperature,
+    maxTokens: opts.maxTokens,
+    topP: opts.topP,
+    topK: opts.topK,
+    seed: opts.seed,
+    frequencyPenalty: opts.frequencyPenalty,
+    presencePenalty: opts.presencePenalty,
+    stopSequences: opts.stopSequences,
+    speed: opts.speed,
+    reasoningEffort: opts.reasoningEffort,
+    includeReasoning: opts.includeReasoning,
+    verbosity: opts.verbosity,
+    parallelToolCalls: opts.parallelToolCalls,
+    logprobs: opts.logprobs,
+    endUserId: opts.endUserId,
+    providerOptions: opts.providerOptions,
+    promptCache: opts.promptCache,
+  };
+}
+
 async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => void): AsyncIterable<AgentEvent> {
   const messages = [...opts.messages];
   const maxSteps = opts.budget?.maxSteps ?? 8;
@@ -161,13 +177,7 @@ async function* run(opts: AgentOptions, resolveResult: (result: AgentResult) => 
         model: opts.model,
         messages: requestMessages,
         tools: toolMode === 'native' ? opts.tools : undefined,
-        temperature: opts.temperature,
-        maxTokens: opts.maxTokens,
-        topP: opts.topP,
-        stopSequences: opts.stopSequences,
-        reasoningEffort: opts.reasoningEffort,
-        providerOptions: opts.providerOptions,
-        promptCache: opts.promptCache,
+        ...modelSettings(opts),
         mcpServers: opts.mcpServers,
         signal: agentSignal.signal,
         metadata: { ...opts.metadata, agentStep: step },

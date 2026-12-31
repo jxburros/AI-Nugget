@@ -21,9 +21,12 @@ class ResponsesAdapter extends openaiChat_js_1.OpenAIChatAdapter {
         yield { type: 'start', callId: '', provider: conn.provider, model: req.model };
         if (req.promptCache && !this.responsesProfile.quirks?.promptCache)
             yield (0, base_js_1.promptCacheUnsupported)(conn.provider);
+        if (req.speed && !this.responsesProfile.quirks?.speeds?.[req.speed])
+            yield* (0, base_js_1.speedUnsupported)(conn.provider, req);
+        yield* (0, base_js_1.unsupportedSettings)(conn.provider, req, 'The Responses API', ['topK', 'seed', 'frequencyPenalty', 'presencePenalty']);
         const timeout = (0, base_js_1.streamTimeout)(conn, req.signal);
         try {
-            const body = responsesBody(conn, req, this.responsesProfile.quirks?.promptCache === true);
+            const body = responsesBody(conn, req, this.responsesProfile);
             if (this.responsesProfile.quirks?.responsesStreaming === false) {
                 body.stream = false;
                 yield { type: 'context', kind: 'buffered_response', data: { reason: 'This provider only supports buffered Responses requests.' } };
@@ -81,14 +84,17 @@ class ResponsesAdapter extends openaiChat_js_1.OpenAIChatAdapter {
             const output = response.output.map(util_js_1.asRecord).filter((item) => !!item);
             const toolCalls = [];
             const media = [];
+            const logprobs = [];
             let finalText = '';
             let refused = false;
             for (const item of output) {
                 if (item.type === 'message' && Array.isArray(item.content)) {
                     for (const value of item.content) {
                         const part = (0, util_js_1.asRecord)(value);
-                        if (part?.type === 'output_text')
+                        if (part?.type === 'output_text') {
                             finalText += (0, util_js_1.asString)(part.text) ?? '';
+                            logprobs.push(...(0, base_js_1.parseLogprobs)(part.logprobs));
+                        }
                         if (part?.type === 'refusal') {
                             refused = true;
                             yield { type: 'context', kind: 'refusal', data: part };
@@ -131,8 +137,11 @@ class ResponsesAdapter extends openaiChat_js_1.OpenAIChatAdapter {
             const reasoningTokens = (0, util_js_1.asNumber)((0, util_js_1.asRecord)(usage?.output_tokens_details)?.reasoning_tokens);
             const responseId = (0, util_js_1.asString)(response.id);
             const returnedModel = (0, util_js_1.asString)(response.model);
+            const serviceTier = (0, util_js_1.asString)(response.service_tier);
             const result = {
                 ...(returnedModel ? { returnedModel } : {}),
+                ...(serviceTier ? { serviceTier } : {}),
+                ...(logprobs.length ? { logprobs } : {}),
                 text: finalText || text,
                 ...(media.length ? { media } : {}),
                 toolCalls: toolCalls.length ? toolCalls : undefined,
@@ -195,7 +204,7 @@ function mcpTools(req) {
         };
     });
 }
-function responsesBody(conn, req, promptCache = false) {
+function responsesBody(conn, req, profile) {
     if (req.stopSequences?.length)
         throw new errors_js_1.AIError('Responses does not support stopSequences', { kind: 'invalid_request', retryable: false, provider: conn.provider });
     const input = [];
@@ -215,17 +224,34 @@ function responsesBody(conn, req, promptCache = false) {
         for (const call of message.toolCalls ?? [])
             input.push({ type: 'function_call', call_id: call.id, name: call.name, arguments: call.raw ?? JSON.stringify(call.arguments) });
     }
+    const promptCache = profile.quirks?.promptCache === true;
+    const reasoning = {
+        ...(req.reasoningEffort === undefined ? {} : { effort: req.reasoningEffort }),
+        ...(req.includeReasoning ? { summary: 'auto' } : {}),
+    };
+    const text = {
+        ...(req.responseFormat?.type === 'json' ? { format: req.responseFormat.schema
+                ? { type: 'json_schema', name: 'response', schema: req.responseFormat.schema, strict: true }
+                : { type: 'json_object' } } : {}),
+        ...(req.verbosity === undefined ? {} : { verbosity: req.verbosity }),
+    };
     return (0, util_js_1.applyProviderOptions)({
         model: req.model, input, stream: true, store: false,
         max_output_tokens: req.maxTokens, temperature: req.temperature, top_p: req.topP,
-        reasoning: req.reasoningEffort === undefined ? undefined : { effort: req.reasoningEffort },
+        reasoning: Object.keys(reasoning).length ? reasoning : undefined,
+        ...(req.logprobs !== undefined && req.logprobs !== false ? { include: ['message.output_text.logprobs'] } : {}),
+        top_logprobs: typeof req.logprobs === 'number' ? req.logprobs : undefined,
+        parallel_tool_calls: req.tools?.length ? req.parallelToolCalls : undefined,
+        ...(req.endUserId === undefined ? {} : { [profile.quirks?.endUserParam ?? 'user']: req.endUserId }),
+        // `default` is the Responses spelling even where Chat Completions differs (Groq `on_demand`).
+        ...(req.speed === 'standard' && profile.quirks?.speeds?.standard ? { service_tier: 'default' } : req.speed ? profile.quirks?.speeds?.[req.speed] : {}),
         tools: req.tools?.length || req.mcpServers?.length ? [...(req.tools ?? []).map(tool => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters })), ...mcpTools(req)] : undefined,
         ...(promptCache && req.promptCache ? (0, openaiChat_js_1.openAiPromptCache)(req, true) : {}),
         tool_choice: typeof req.toolChoice === 'object' ? { type: 'function', name: req.toolChoice.name } : req.toolChoice,
-        text: req.responseFormat?.type === 'json' ? { format: req.responseFormat.schema
-                ? { type: 'json_schema', name: 'response', schema: req.responseFormat.schema, strict: true }
-                : { type: 'json_object' } } : undefined,
-    }, req.providerOptions);
+        text: Object.keys(text).length ? text : undefined,
+        // One level deep, so a native `reasoning.mode` or `text.verbosity` joins the
+        // effort and format above instead of replacing them.
+    }, req.providerOptions, ['reasoning', 'text']);
 }
 /** Responses input parts: `input_image` and `input_file` by data URL or URL; no audio/video input. */
 function responsesPart(part, provider) {

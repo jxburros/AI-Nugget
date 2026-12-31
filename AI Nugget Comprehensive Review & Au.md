@@ -85,7 +85,7 @@ No critical security bugs were found. The key-hygiene, redaction, and pipeline d
 ### Strengths
 
 - **API keys never live in connection objects.** `Connection` carries `KeyRef`; `ResolvedConnection` carries the resolved `apiKey` and `headers`.
-- **Redaction is layered.** `SessionRedactor` captures resolved keys; `DefaultRedactor` covers common patterns (OpenAI, Anthropic, Google, Groq, xAI, HF, Nvidia, GitHub, GitLab, AWS, Slack, Stripe, JWT, PEM, generic bearer). All telemetry and error metadata are redacted.
+- **Redaction is layered.** `SessionRedactor` captures resolved keys; `DefaultRedactor` covers common patterns (OpenAI, Anthropic, Google, Groq, HF, Nvidia, GitHub, GitLab, AWS, Slack, Stripe, JWT, PEM, generic bearer). All telemetry and error metadata are redacted.
 - **No secrets in repository.** `grep` for real-looking tokens found only fake test values in `tests/handler.test.ts`, `tests/handler-pipeline.test.ts`, and `tests/keys-redact.test.ts` (e.g., `sk-abcdefghijklmnopqrstuvwxyz`).
 - **SSRF prevention is documented.** README and `design.md` correctly state that `provider`/`baseUrl` must not come from client input and must be server-side allowlisted.
 - **Policy fails closed.** `allowlistPolicy` denies unknown providers; `blocklistPolicy` blocks by regex.
@@ -94,7 +94,7 @@ No critical security bugs were found. The key-hygiene, redaction, and pipeline d
 
 ### Concerns
 
-1. **Secret redaction patterns are not exhaustive.** No pattern for `xai-*` with X (it's present), but newer providers (e.g., `nvapi-*`, `hf_*`) are covered. Good coverage overall.
+1. **Secret redaction patterns are not exhaustive.** Newer providers (e.g., `nvapi-*`, `hf_*`) are covered. Good coverage overall.
 2. **JWT regex is broad.** `/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/` will match any base64url string beginning with `eyJ`. This is safe for redaction but could over-redact legitimate base64 strings in telemetry or logs. Acceptable trade-off.
 3. **`promptJson` tool list in prompt.** `src/agent/loop.ts:232` interpolates `tool.name` and `tool.description` into the system prompt without escaping. If an app constructs tool names/descriptions from user input, prompt injection is possible. However, `ToolSpec` is app-defined, not user-defined, so this is an app-level concern. Still worth noting in the agent skill/README.
 4. **Tool args are not deeply validated.** `validateToolArgs` only checks top-level `type`, `required`, and `properties`. It does not enforce `enum`, `pattern`, `minimum`, `additionalProperties`, nested schemas, or array `items`. The README documents this limitation, but apps may miss it. The examples use `execute` with destructured args without further validation, which is acceptable for demos but risky in production.
