@@ -15,7 +15,7 @@ example imports from `../dist/`; a consuming app would instead import from
 | `model-picker.mjs` | Lists configured catalogs. Only generates when given a listed connection ID and model ID. |
 | `steel-chat/` | A small industrial-themed chatbot app: Node server + static UI, model picker, package-version badge, Forge Mode, and playful prompt helpers |
 | `integrations/` | CI-verified host starters: Express, Next.js App Router, Cloudflare Workers, local Ollama, and an ESM/CJS packaging check — see `integrations/README.md` |
-| `npm-mini-apps/` | Three small apps consuming the published npm package, each applying the README "Recipes" section: JSON-mode output validated with `extractJsonWithSchema`, and provider failures mapped through `AIError.kind` (see each app's `ai-error-map.mjs`) — see `npm-mini-apps/README.md` |
+| `npm-mini-apps/` | Three small apps consuming the published npm package, each applying [`docs/recipes.md`](../docs/recipes.md): JSON-mode output validated with `extractJsonWithSchema`, and provider failures mapped through `AIError.kind` (see each app's `ai-error-map.mjs`) — see `npm-mini-apps/README.md` |
 
 ## Running
 

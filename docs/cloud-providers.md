@@ -1,9 +1,8 @@
-# Hosted and cloud providers (0.7.5)
+# Hosted and cloud providers
 
 All calls below use `AIHandler`, including policy, credentials, cancellation,
 retries and redacted telemetry. No provider SDK is a runtime dependency.
-The new integrations are **mock-verified in Node and Chromium**, not live-verified.
-No paid provider credentials were available for this release's local validation.
+These integrations are **mock-verified in Node and Chromium**, not live-verified.
 
 ## Profiles and endpoint selection
 

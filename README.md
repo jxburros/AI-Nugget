@@ -99,7 +99,7 @@ const governed = new AIHandler({
 Set `protocol: 'responses'` or `protocol: 'converse'` on a connection to use those
 wire formats where the provider supports them. All profiles are tested against
 mocked responses; the [verification table](./docs/providers.md#verification-status)
-shows which ones also have live smoke tests. Azure, Bedrock, Vertex, Cloudflare and
+shows which ones are also set up for live smoke tests. Azure, Bedrock, Vertex, Cloudflare and
 NVIDIA setup is in [cloud providers](./docs/cloud-providers.md).
 
 ## What it does
@@ -162,6 +162,7 @@ continue a turn; `runAgent` does this for you.
 
 - Rewrote this README and [archived the previous one](./docs/archive/2026-12-31-readme.md).
   The library code is the same as 0.8.3.
+- Corrected outdated release, CI and verification details in the docs.
 
 ### 0.8.3
 
@@ -208,7 +209,7 @@ Read [UPGRADING](./UPGRADING.md) before changing versions. Older releases are in
 | [Recipes](./docs/recipes.md) | Environment config, JSON output, error handling, telemetry |
 | [Integrations](./docs/integrations.md) | Express, Next.js, Cloudflare Workers, Ollama and packaging checks |
 | [Distribution](./docs/distribution.md) | Commands, live tests, GitHub Packages, vendoring `nugget/` |
-| [Design](./design.md) | The full contract |
+| [Design](./design.md) | The original v1 design and the reasoning behind it |
 | [Examples](./examples/README.md) | Runnable scripts, a chat demo and small apps |
 
 ## Contributing

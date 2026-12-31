@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to AI Nugget are recorded here. This project follows the
-phased build in `development-plan.md`; entries note which phase they advance.
+phased build in `docs/archive/development-plan.md`; entries note which phase they advance.
 
 <!-- markdownlint-disable MD024 -->
 <!-- Historical entries can share a date and author. -->
@@ -14,6 +14,9 @@ phased build in `development-plan.md`; entries note which phase they advance.
   notes. The previous README is archived at `docs/archive/2026-12-31-readme.md`.
 - The quick start now type-checks under `strict`; the old untyped `conn` and
   `req` constants did not. `allowlistPolicy` entries are described as prefixes.
+- Corrected outdated wording in current docs: how releases are published, the CI
+  workflow table, live-matrix setup, "new in this release" phrasing, and pointers
+  to README sections that now live under `docs/`.
 - Advanced the version because release validation requires it for every change
   to `main`. No library code changed.
 

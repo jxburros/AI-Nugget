@@ -40,11 +40,10 @@ column before betting a production integration on a profile.
 | **mock-verified** | Engine behavior covered by the mocked contract suite; the profile's base URL, auth mode, and quirks are believed correct but not continuously checked against the live API | `groq`, `deepseek`, `mistral`, `together`, `fireworks`, `cerebras`, `moonshot`, `meta`, `vercel`, `cohere`, `perplexity`, `nebius`, `baseten`, `novita`, `siliconflow`, `digitalocean`, `byteplus`, `xiaomi`, `stepfun` |
 | **configuration-only** | No fixed endpoint to verify — behavior depends entirely on what you point it at | `azure-openai` (deployment-specific URL template), `openai-compat`, `open-responses` |
 
-The new `minimax`, `zai`, `dashscope`, `huggingface`, `deepinfra`, `sambanova`,
+The `minimax`, `zai`, `dashscope`, `huggingface`, `deepinfra`, `sambanova`,
 `nvidia`, `cloudflare`, `bedrock`, `vertex` and `azure-openai-v1` profiles are
 **mock-verified** by handler-level URL/auth/protocol tests in Node and Chromium.
-Their live behavior was not exercised during this release. A configured workflow
-or an available smoke command alone is not evidence of a successful live run.
+They have not been run live in CI. A configured workflow or an available smoke command alone is not evidence of a successful live run.
 
 ### Provider notes (checked against official docs 2026-11-10)
 
@@ -385,7 +384,7 @@ implemented.
 The four original engines emit `{ type: 'context', kind: 'stream_anomaly' }` when a
 stream ends without the provider's terminal marker (OpenAI `finish_reason`,
 Anthropic `stop_reason`/`message_stop`, Google `finishReason`, Ollama `done`).
-The new Responses and Converse engines instead fail with `invalid_response` if
+The Responses and Converse engines instead fail with `invalid_response` if
 the terminal response/stop reason is missing.
 
 That is the signal for a truncated or dropped connection — the result is still
@@ -541,8 +540,8 @@ Do not edit earlier system/tools/history while replaying signed thinking; do not
 reuse it across accounts, providers or models. It is in-memory turn state, not a
 replacement for an application's conversation persistence policy.
 
-Verification: these changes are mock-verified in Node and Chromium; the historical
-live-verified provider row does not claim live coverage of these new model rules.
+Verification: these model rules are mock-verified in Node and Chromium. The
+`anthropic` entry in the live matrix does not by itself prove live coverage of them.
 Sources: [migration guide](https://platform.claude.com/docs/en/models/opus-5-5/migration-guide),
 [structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs),
 [thinking](https://platform.claude.com/docs/en/build-with-claude/thinking).

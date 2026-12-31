@@ -4,7 +4,7 @@ name: Live provider matrix
 # whichever hosted providers have a key configured as a repository secret.
 # Manual and scheduled only — never on push/PR — so default CI stays free of
 # live network calls, cost, and flakiness, while catching live behavior drift
-# the mocked contract suite can't see (see README "Live smoke tests").
+# the mocked contract suite can't see (see docs/distribution.md, "Live smoke tests").
 on:
   workflow_dispatch:
     inputs:

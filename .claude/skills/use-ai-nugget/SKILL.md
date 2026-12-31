@@ -12,13 +12,13 @@ for calling AI model providers through one pipeline:
 policy → key resolution → beforeCall hook → concurrency/retry → provider adapter → redacted telemetry
 ```
 
-It runs identically in Node ≥ 20, browsers, and Web Workers. It is deliberately
+It runs identically in Node (`^20.19.0` or `>=22.12.0`), browsers, and Web Workers. It is deliberately
 NOT a router, prompt library, memory system, or secrets vault — the app owns
 model choice, prompts, secret storage, and policy.
 
 ## Install or vendor
 
-Two supported paths (see `README.md` → Distribution):
+The two usual paths (`docs/distribution.md` covers these and GitHub Packages):
 
 1. **Public npm (preferred).** Run `npm install @jxburros/ai-nugget`. No GitHub Packages token is required.
 2. **Vendored `nugget/` (fallback).** Copy the repo's generated `nugget/` folder
