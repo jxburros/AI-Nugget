@@ -35,9 +35,9 @@ npm run verify
 ## What this matrix deliberately does not cover
 
 - **Live provider behavior.** Upstream APIs drift independently of this
-  library; that's `live-matrix.yml`'s job (weekly/manual, key-gated). See
-  [providers.md](./providers.md#verification-status) for which providers are
-  live-verified and which are only mock-verified.
+  library; that's `live-matrix.yml`'s job (manual, key-gated). See
+  [providers.md](./providers.md#verification-status) for which providers
+  are set up for live smoke tests and which are only mock-verified.
 - **Browser bundlers other than the ones above.** The headless-Chromium contract
   suite in `ci.yml` proves the *core* runs in a browser; a specific bundler's
   resolution quirks are covered only for Turbopack (via the Next.js build) and

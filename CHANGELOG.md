@@ -1,10 +1,36 @@
 # Changelog
 
 All notable changes to AI Nugget are recorded here. This project follows the
-phased build in `development-plan.md`; entries note which phase they advance.
+phased build in `docs/archive/development-plan.md`; entries note which phase they advance.
 
 <!-- markdownlint-disable MD024 -->
 <!-- Historical entries can share a date and author. -->
+
+## 2026-12-31 - Claude — 0.8.4
+
+### Changed
+
+- Rewrote `README.md` against the current source and kept only 0.8.x version
+  notes. The previous README is archived at `docs/archive/2026-12-31-readme.md`.
+- The quick start now type-checks under `strict`; the old untyped `conn` and
+  `req` constants did not. `allowlistPolicy` entries are described as prefixes.
+- Corrected outdated wording in current docs: how releases are published, the CI
+  workflow table, live-matrix setup, "new in this release" phrasing, and pointers
+  to README sections that now live under `docs/`.
+- Paused the weekly live provider matrix; it can still be run manually.
+- Advanced the version because release validation requires it for every change
+  to `main`. No library code changed.
+
+### Not completed
+
+- None.
+
+### Notes
+
+- Validation: lint, build and `build:nugget` passed; 485 offline tests passed in
+  Node 22 and in Chromium; Steel Chat verification passed. README links, anchors and
+  provider names were checked, and its snippets were type-checked and run against
+  mocked responses. Six live tests stayed gated.
 
 ## 2026-12-31 - Claude — 0.8.3
 

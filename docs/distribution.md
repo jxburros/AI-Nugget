@@ -45,16 +45,21 @@ Config env vars: `AI_HANDLER_LIVE_PROVIDER`, `AI_HANDLER_LIVE_MODEL`,
 
 | Workflow | Runs on | Proves |
 |---|---|---|
-| `ci.yml` | push / PR | Node 20 + 22 contract suite, build, headless-Chromium suite (isomorphism), `dist/`+`nugget/` drift check |
+| `ci.yml` | push / PR | Contract suite on Node 20, 22 and 24, lint, build, headless-Chromium suite (isomorphism), `dist/`+`nugget/` drift check |
 | `integrations.yml` | push / PR | The package resolves, builds, and executes inside real host toolchains — Node/Express, Next.js route handlers, a Workers-style edge bundle, and a CJS `require` path. See [integrations.md](./integrations.md). |
-| `npm-mini-apps.yml` | PRs touching `examples/npm-mini-apps/**` | The three published-package mini-apps still install and import |
-| `live-matrix.yml` | manual / weekly schedule | Real endpoints for OpenAI, Anthropic, Google, OpenRouter — never on push/PR, so it can't block or flake normal CI |
-| `dependency-vulnerability-scan.yml`, `publish.yml`, `pages.yml` | — | Supply-chain scan, release publishing, docs site |
+| `npm-mini-apps.yml` | PRs touching `examples/npm-mini-apps/**` / manual | The three published-package mini-apps still install and import |
+| `live-matrix.yml` | manual (weekly schedule paused) | Real endpoints: OpenAI, Anthropic, Google and OpenRouter by default, or any one profile you name. Never on push/PR, so it can't block or flake normal CI |
+| `dependency-vulnerability-scan.yml` | PR | No known vulnerabilities in the dependency tree (OSV) |
+| `release-validation.yml` | PR / push to `main` | The version advanced and every file that embeds it agrees |
+| `publish.yml` (**Release**) | manual, from `main` | Tests, builds and publishes a release; `dry_run` is on by default |
 
 `live-matrix.yml` exists because mocked fetch responses can't catch live-wire
-drift. Each matrix entry reads its API key from a same-named repository secret
+drift. Each default matrix entry reads its API key from a repository secret
 (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`)
-and skips itself with a notice if that secret isn't configured. Local runtimes
+and its model from a repository variable (`OPENAI_SMOKE_MODEL`,
+`ANTHROPIC_SMOKE_MODEL`, `GOOGLE_SMOKE_MODEL`, `OPENROUTER_SMOKE_MODEL`). It skips
+itself with a notice if either is missing, and the run still shows green, so check
+the run's notices before treating it as live coverage. Local runtimes
 aren't in the matrix since they need a reachable server; smoke-test those with
 the local `test:live` invocation above.
 
@@ -63,8 +68,10 @@ the local `test:live` invocation above.
 Three supported paths, in order of preference:
 
 1. **npm registry (primary).** `@jxburros/ai-nugget` publishes to
-   [npmjs.org](https://www.npmjs.com/package/@jxburros/ai-nugget) on every
-   published GitHub release (`.github/workflows/publish.yml`):
+   [npmjs.org](https://www.npmjs.com/package/@jxburros/ai-nugget) when a
+   maintainer runs the **Release** workflow (`.github/workflows/publish.yml`)
+   from `main` with `dry_run` off, which also creates the GitHub release. Install
+   it with:
 
    ```bash
    npm install @jxburros/ai-nugget
@@ -72,7 +79,7 @@ Three supported paths, in order of preference:
 
    This is the default dependency path for apps: fix once here, bump the
    dependency in each app, and let npm resolve it normally.
-2. **GitHub Packages (kept).** The same release workflow also publishes to
+2. **GitHub Packages.** The same workflow also publishes to
    GitHub Packages for GitHub-native workflows and existing portfolio consumers.
    Those apps add a project `.npmrc`:
 

@@ -1,6 +1,6 @@
-// Canonical AIError.kind -> HTTP response mapping. See README "Error handling
-// matrix" in the AI Nugget package for the full table and rationale. Copy this
-// file as-is into any small server app that calls AIHandler directly.
+// Canonical AIError.kind -> HTTP response mapping. See "Error handling
+// matrix" in AI Nugget's docs/recipes.md for the full table and rationale. Copy
+// this file as-is into any small server app that calls AIHandler directly.
 
 const STATUS_BY_KIND = {
   invalid_request: 400,
