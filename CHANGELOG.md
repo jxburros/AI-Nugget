@@ -30,6 +30,8 @@ phased build in `development-plan.md`; entries note which phase they advance.
 - Responses merges `providerOptions.reasoning`/`text` with the portable settings.
 - The redactor's vendor-prefix coverage now includes any three-letter `?ai-` key
   prefix.
+- Updated two lint-only development dependencies flagged by OSV
+  (GHSA-69rp-mmxg-f33g, GHSA-p9q2-3w37-w9wr).
 - Added `nebius`, `baseten`, `novita`, `siliconflow`, `digitalocean`, `byteplus`,
   `xiaomi` and `stepfun` profiles, checked against official docs 2026-12-31.
 
