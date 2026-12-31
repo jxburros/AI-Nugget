@@ -112,7 +112,7 @@ changing behavior in silence.
    until it is actually exercised live. Do not list it as live-verified without
    live-matrix coverage.
 3. Consider adding the provider to `.github/workflows/live-matrix.yml` if it is
-   hosted and worth a weekly live smoke test (keyed by a same-named repo secret).
+   hosted and worth a live smoke test (keyed by a same-named repo secret).
 4. Run the full validation from `AGENTS.md`: `npm test`,
    `npm run test:browser`, `npm run build`, `npm run build:nugget`.
 5. Optionally smoke it live:

@@ -48,13 +48,13 @@ Config env vars: `AI_HANDLER_LIVE_PROVIDER`, `AI_HANDLER_LIVE_MODEL`,
 | `ci.yml` | push / PR | Contract suite on Node 20, 22 and 24, lint, build, headless-Chromium suite (isomorphism), `dist/`+`nugget/` drift check |
 | `integrations.yml` | push / PR | The package resolves, builds, and executes inside real host toolchains — Node/Express, Next.js route handlers, a Workers-style edge bundle, and a CJS `require` path. See [integrations.md](./integrations.md). |
 | `npm-mini-apps.yml` | PRs touching `examples/npm-mini-apps/**` / manual | The three published-package mini-apps still install and import |
-| `live-matrix.yml` | manual / weekly schedule | Real endpoints: OpenAI, Anthropic, Google and OpenRouter on the schedule, or any one profile when run manually. Never on push/PR, so it can't block or flake normal CI |
+| `live-matrix.yml` | manual (weekly schedule paused) | Real endpoints: OpenAI, Anthropic, Google and OpenRouter by default, or any one profile you name. Never on push/PR, so it can't block or flake normal CI |
 | `dependency-vulnerability-scan.yml` | PR | No known vulnerabilities in the dependency tree (OSV) |
 | `release-validation.yml` | PR / push to `main` | The version advanced and every file that embeds it agrees |
 | `publish.yml` (**Release**) | manual, from `main` | Tests, builds and publishes a release; `dry_run` is on by default |
 
 `live-matrix.yml` exists because mocked fetch responses can't catch live-wire
-drift. Each scheduled entry reads its API key from a repository secret
+drift. Each default matrix entry reads its API key from a repository secret
 (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`)
 and its model from a repository variable (`OPENAI_SMOKE_MODEL`,
 `ANTHROPIC_SMOKE_MODEL`, `GOOGLE_SMOKE_MODEL`, `OPENROUTER_SMOKE_MODEL`). It skips

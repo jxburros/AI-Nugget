@@ -187,7 +187,7 @@ these documentation checks and deterministic contract tests.
 The Live provider matrix workflow accepts a manual provider, model, base URL,
 protocol and repository-secret name. Disable probes for providers without a
 listing/health endpoint. Native tools must actually execute and finish in the
-smoke test. The scheduled original-provider matrix uses repository variables
+smoke test. The default four-provider matrix uses repository variables
 `OPENAI_SMOKE_MODEL`, `ANTHROPIC_SMOKE_MODEL`, `GOOGLE_SMOKE_MODEL` and
 `OPENROUTER_SMOKE_MODEL`; it skips explicitly when model/key configuration is
 missing. This avoids silently testing retired hard-coded model IDs.

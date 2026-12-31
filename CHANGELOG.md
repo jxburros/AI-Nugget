@@ -17,6 +17,7 @@ phased build in `docs/archive/development-plan.md`; entries note which phase the
 - Corrected outdated wording in current docs: how releases are published, the CI
   workflow table, live-matrix setup, "new in this release" phrasing, and pointers
   to README sections that now live under `docs/`.
+- Paused the weekly live provider matrix; it can still be run manually.
 - Advanced the version because release validation requires it for every change
   to `main`. No library code changed.
 
