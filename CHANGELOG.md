@@ -28,6 +28,8 @@ phased build in `development-plan.md`; entries note which phase they advance.
 - Gemini 4 effort levels (`xhigh`; no `minimal`), including the unnumbered
   `gemini-helium`; graded `think` for `gpt-oss` on Ollama.
 - Responses merges `providerOptions.reasoning`/`text` with the portable settings.
+- The redactor's vendor-prefix coverage now includes any three-letter `?ai-` key
+  prefix.
 - Added `nebius`, `baseten`, `novita`, `siliconflow`, `digitalocean`, `byteplus`,
   `xiaomi` and `stepfun` profiles, checked against official docs 2026-12-31.
 
@@ -1154,8 +1156,7 @@ contract suite + agent layer). Bumped `version` to `0.2.0`.
   classification, Retry-After, malformed frames, stream anomaly, first-token
   latency, usage normalization, and mid-stream abort.
 - Governance still ships **neutral** — no default block patterns; only the
-  `blocklistPolicy`/`allowlistPolicy`/`composePolicies` constructors. No
-  xAI/Grok profile is shipped, per the support policy in `design.md` §1.
+  `blocklistPolicy`/`allowlistPolicy`/`composePolicies` constructors.
 
 ### Release infrastructure migration — 2026-10-20
 

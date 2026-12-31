@@ -100,9 +100,6 @@ changing behavior in silence.
 
 ## Policy boundaries
 
-- **Grok/xAI is intentionally neither blocked nor integrated.** Users can point
-  `openai-compat` at any endpoint; that is their configuration, not a supported
-  profile. Do not add it.
 - Do not bake provider blocklists/allowlists into the library — governance is
   the app's seam (`blocklistPolicy` / `allowlistPolicy`), never a library default.
 

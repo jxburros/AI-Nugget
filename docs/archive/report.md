@@ -81,14 +81,14 @@ Five adapter classes in `src/adapters/httpAdapters.ts` cover eight providers: `O
 **Best-in-portfolio pieces:**
 
 - **Defensive JSON extraction:** `extractJsonObject()` tries direct parse → fenced ```json block → brace slice, with a schema-validating wrapper (`extractJsonObjectWithSchema<T>`) and typed field guards (`requireString`, `requireNumber`, …). Nearly every AI feature degrades to a friendly Bob-flavored fallback instead of crashing.
-- **Model governance:** the worker enforces `BLOCKED_MODEL_PATTERNS` (bans Grok/xAI — same policy as AI-Server-Studio's blocklist, independently implemented) and a per-provider `MODEL_PREFIX_ALLOWLIST` (`ai.worker.ts:42-98`).
+- **Model governance:** the worker enforces `BLOCKED_MODEL_PATTERNS` (same policy as AI-Server-Studio's blocklist, independently implemented) and a per-provider `MODEL_PREFIX_ALLOWLIST` (`ai.worker.ts:42-98`).
 - **Request discipline (worker only):** serial FIFO queue with a 300 ms minimum inter-request interval, exponential-backoff retries (`withRetry`, 3 attempts), and token estimation (`ceil(len/4)`) accumulated into runtime usage metrics.
 - **Prompt architecture:** one canonical personality prompt (`BOB_BASE_SYSTEM_PROMPT`) composed by ~12 task prompts; the rule "personality goes in `explanation`, never in generated code" is enforced in three separate prompts. Provider differences in system-prompt placement (dedicated field vs. system-role message) are handled correctly.
 - Native structured output where the provider supports it (Gemini `responseMimeType: application/json`, OpenAI `response_format: json_object`), with the schema *also* embedded in the prompt as the primary contract.
 
 **Weaknesses:**
 
-- **The duplication is the headline problem:** `ai.ts` and `ai.worker.ts` reimplement the same providers, and only the worker has retries, queueing, metering, and governance. Flipping the feature flag off silently removes the Grok block and the allowlist.
+- **The duplication is the headline problem:** `ai.ts` and `ai.worker.ts` reimplement the same providers, and only the worker has retries, queueing, metering, and governance. Flipping the feature flag off silently removes the block patterns and the allowlist.
 - **No `AbortController`, no timeout, anywhere.** A hung provider hangs the serial queue with no escape and no user-facing cancel.
 - No real streaming — the typewriter effect animates an already-complete response, adding latency.
 - Anthropic: `max_tokens: 4096` hardcoded (will truncate large app generations) and no structured-output mechanism (no tool-use JSON mode) — it leans entirely on brace extraction, which can't recover top-level arrays.
@@ -188,7 +188,7 @@ Four patterns were independently invented two or more times, which is the cleare
 
 1. **The OpenAI-compatible chat adapter** — written three times (AI-model-test `OpenAICompatibleAdapter`, AI-Server-Studio `callCloudModel` openai branch, Blobsmith `generateWithOpenAICompatible`), each with different capabilities (streaming/usage vs. buffered vs. JSON mode).
 2. **The Anthropic adapter** — written three times, with three different `max_tokens` defaults (1024 / 2048 / 4096) and three different response-content joins.
-3. **The Grok/xAI blocklist** — written twice (Blobsmith worker, AI-Server-Studio routing), enforced on the live path in neither-or-one of them.
+3. **The model blocklist** — written twice (Blobsmith worker, AI-Server-Studio routing), enforced on the live path in neither-or-one of them.
 4. **Intra-repo duplication of the model layer itself** — twice (Blobsmith main-thread vs. worker; AI-Server-Studio project vs. personal chat loops), both already drifted.
 
 Every duplication above is a bug factory: the copies have *already* diverged in behavior. The shared handler's primary job is to make each of these exist exactly once.

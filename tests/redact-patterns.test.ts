@@ -20,7 +20,7 @@ const PREFIXED_SAMPLES: Array<[name: string, sample: string]> = [
   ['anthropic', 'sk-' + 'ant-' + 'api03-' + BODY],
   ['google', 'AIza' + 'SyA1234567890abcdefghijklmnopq'],
   ['groq', 'gsk_' + BODY],
-  ['xai', 'xai-' + BODY],
+  ['three-letter ?ai- vendor', 'zai-' + BODY],
   ['huggingface', 'hf_' + BODY],
   ['nvidia', 'nvapi-' + BODY],
   ['github pat (classic)', 'ghp_' + BODY],

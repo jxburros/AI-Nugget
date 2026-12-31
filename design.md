@@ -2,7 +2,7 @@
 
 **Status:** Design (v1). Companion to `docs/archive/report.md` (evidence base) and `docs/archive/development-plan.md` (build/adoption phases).
 
-**Revision note (v1):** Per maintainer direction: (a) no shipped Grok/xAI blocklist — the governance seam is neutral and empty by default, and Grok is simply never an officially supported provider; (b) provider coverage widened via a protocol-engine + provider-profile architecture (OpenRouter, llama.cpp, LM Studio, Groq, vLLM, DeepSeek, Mistral, Together, Fireworks, Azure OpenAI as named providers); (c) an agent layer (`@jxburros/ai-nugget/agent`) is now in scope — native tool-calling in the core plus a composable agent loop with approval gates.
+**Revision note (v1):** Per maintainer direction: (a) no shipped provider blocklist — the governance seam is neutral and empty by default; (b) provider coverage widened via a protocol-engine + provider-profile architecture (OpenRouter, llama.cpp, LM Studio, Groq, vLLM, DeepSeek, Mistral, Together, Fireworks, Azure OpenAI as named providers); (c) an agent layer (`@jxburros/ai-nugget/agent`) is now in scope — native tool-calling in the core plus a composable agent loop with approval gates.
 
 **Working name:** `AI Nugget`. One small, zero-dependency, isomorphic TypeScript library that owns "talk to an AI model" — and the primitive for building agentic behavior on top of it — for the whole portfolio: AI-model-test, AI-Server-Studio, Blobsmith, locus-os, and any future project.
 
@@ -30,8 +30,8 @@
 ### Provider support policy
 
 - Officially supported providers are those with a shipped engine or profile **and** contract-test coverage (§6).
-- **Grok/xAI is not blocked, and will never be officially integrated.** No profile, no fixtures, no docs beyond this line. Anyone determined can point the generic `openai-compat` profile at any endpoint — that's their configuration, not our support surface.
-- New providers earn a profile when a portfolio repo needs them or the profile is trivial (OpenAI-compatible with known defaults). Profiles are cheap by design; the bar is deliberately low — *except* where this policy says otherwise.
+- Any other endpoint can be reached through the generic `openai-compat` profile — that's the app's configuration, not our support surface.
+- New providers earn a profile when a portfolio repo needs them or the profile is trivial (OpenAI-compatible with known defaults). Profiles are cheap by design; the bar is deliberately low.
 
 ---
 

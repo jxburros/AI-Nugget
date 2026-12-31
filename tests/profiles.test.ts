@@ -4,11 +4,9 @@ import { applyAuth } from '../src/adapters/profiles.js';
 import { chatReq, jsonResponse, mockFetch, resolved } from './helpers.js';
 
 describe('provider profiles', () => {
-  it('ships the documented v1 provider set and no grok/xai profile', () => {
+  it('ships the documented v1 provider set', () => {
     const expected = ['openai', 'azure-openai', 'openrouter', 'groq', 'deepseek', 'mistral', 'together', 'fireworks', 'lmstudio', 'llamacpp', 'vllm', 'ollama', 'anthropic', 'google', 'openai-compat', 'minimax', 'zai', 'dashscope', 'huggingface', 'deepinfra', 'sambanova', 'nvidia', 'cloudflare', 'bedrock', 'vertex', 'azure-openai-v1', 'nebius', 'baseten', 'novita', 'siliconflow', 'digitalocean', 'byteplus', 'xiaomi', 'stepfun'];
     for (const key of expected) expect(PROVIDER_PROFILES[key], key).toBeDefined();
-    expect(PROVIDER_PROFILES['grok']).toBeUndefined();
-    expect(PROVIDER_PROFILES['xai']).toBeUndefined();
   });
 
   it('routes each provider to the correct engine via adapterFor', () => {
